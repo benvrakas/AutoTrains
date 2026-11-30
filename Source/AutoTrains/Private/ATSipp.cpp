@@ -175,7 +175,8 @@ namespace
 	// [OpenFirst, +NumOpen): what the move here started on. BlockedBy/BlockedAt: the booking that kept a move on from here,
 	// one that never clears before any other, else the last; whether it counted only because its train plans first, and
 	// whether it never clears. OffRoute: the way here left the train's route. HasStood: the train stood still at an
-	// earlier state of the plan, so it can't wait here (it waits only where it first stands).
+	// earlier state of the plan, so it can't wait here (it waits only where it first stands). GroupFrom/GroupUntil: the
+	// junction group it is in (Move).
 	struct FState
 	{
 		bool bOffRoute = false;
@@ -199,6 +200,10 @@ namespace
 		int32 BlockedAt = INDEX_NONE;
 		bool bBlockedByRank = false;
 		bool bBlockedForGood = false;
+		// In a junction group: when the front entered its first switch or crossing zone (world s), and where the front is
+		// when the whole body is clear of every zone of the group [cm]; GroupFrom < 0: in none it entered on this plan.
+		double GroupFrom = -1.0;
+		float GroupUntil = 0.f;
 	};
 
 	// The connections of a run of track.
@@ -494,8 +499,9 @@ namespace
 		// behind at both ends. Sets the gap it then has to clear the resource in, else the earliest later entry that might
 		// work, the train in the way longest and whether its booking counts only because that train plans first.
 		// bInReach: the train can't stop short of it, so it is the train's own (as the grants have it since 1.10.0): only
-		// a train that stands, holds it, is locked or committed there, or goes the same way, is in its way.
-		bool GapAt(int32 Resource, int32 Exit, int32 Via, double Enter, FGap& Out, double& OutRetry, int32& OutBy, bool& bOutByRank, bool bInReach = false) const
+		// a train that stands, holds it, is locked or committed there, or goes the same way, is in its way. bStrict: in a
+		// junction group (Move), a train the same way isn't followed there: it has to be gone by Enter like any other.
+		bool GapAt(int32 Resource, int32 Exit, int32 Via, double Enter, FGap& Out, double& OutRetry, int32& OutBy, bool& bOutByRank, bool bInReach = false, bool bStrict = false) const
 		{
 			Out = FGap();
 			OutRetry = Enter;
@@ -530,7 +536,7 @@ namespace
 				{
 					continue;
 				}
-				const bool bSameWay = Exit != INDEX_NONE && Booking.Exit == Exit && Booking.Via == Via;
+				const bool bSameWay = !bStrict && Exit != INDEX_NONE && Booking.Exit == Exit && Booking.Via == Via;
 				const bool bOwnerStands = Cycle.Trains.IsValidIndex(Booking.Owner) && Cycle.Trains[Booking.Owner].bStanding;
 				if (bInReach && !bSameWay && !bFirst && !Booking.bHeld && !Booking.bCommitted && !bOwnerStands && Booking.Kind != EATSippKind::Standing)
 				{
@@ -1157,6 +1163,60 @@ namespace
 				AddZones(Run[Link], TrackEnd - Graph.Length[Track]);
 				TrackStart = TrackEnd;
 			}
+			// Junction groups (Docs/Debugging.md, "1.17.0"): the first switch or crossing zone the front enters on this move
+			// begins one, unless the train is in one already; it lasts until the whole body is clear of every zone entered on
+			// the way. What the front enters in a group must be free from when the group was entered, of trains the same way
+			// too, so the train enters a junction only when it can drive on to where it stands clear of it.
+			struct FGroup
+			{
+				float StartAt = 0.f;
+				float Until = 0.f;
+				// The new resource whose entry began it; INDEX_NONE: entered before this move.
+				int32 First = INDEX_NONE;
+			};
+			TArray<FGroup, TInlineAllocator<4>> Groups;
+			if (State.GroupFrom >= 0.0)
+			{
+				Groups.Add({-MAX_flt, State.GroupUntil, INDEX_NONE});
+			}
+			{
+				TArray<int32, TInlineAllocator<16>> ByEntry;
+				for (int32 New = 0; New < News.Num(); ++New)
+				{
+					ByEntry.Add(New);
+				}
+				ByEntry.Sort([&News](int32 A, int32 B) { return News[A].EnterAt < News[B].EnterAt; });
+				for (const int32 New : ByEntry)
+				{
+					if (News[New].Resource < Graph.Length.Num() || News[New].EnterAt <= State.Pos)
+					{
+						continue;
+					}
+					if (Groups.Num() > 0 && News[New].EnterAt < Groups.Last().Until)
+					{
+						Groups.Last().Until = FMath::Max(Groups.Last().Until, News[New].ClearAt);
+					}
+					else
+					{
+						Groups.Add({News[New].EnterAt, News[New].ClearAt, New});
+					}
+				}
+			}
+			// The group each new resource is entered in, INDEX_NONE for none.
+			TArray<int32, TInlineAllocator<16>> GroupOf;
+			GroupOf.Init(INDEX_NONE, News.Num());
+			for (int32 New = 0; New < News.Num(); ++New)
+			{
+				for (int32 Group = 0; Group < Groups.Num(); ++Group)
+				{
+					if (News[New].EnterAt > State.Pos && News[New].EnterAt >= Groups[Group].StartAt && News[New].EnterAt < Groups[Group].Until)
+					{
+						GroupOf[New] = Group;
+					}
+				}
+			}
+			TArray<double, TInlineAllocator<4>> GroupTime;
+			GroupTime.Init(State.GroupFrom, Groups.Num());
 			// It waits where it first stands (Docs/Debugging.md, "1.9.0"), and further on only where the wait is in nobody's
 			// way ("1.15.0", WaitsClear); elsewhere its plan drives through, and a standing train leaves later instead
 			// (SearchLeavingLater).
@@ -1182,24 +1242,40 @@ namespace
 				{
 					const bool bOnMove = News[New].EnterAt > State.Pos;
 					Enters[New] = bOnMove ? Leave + Edge.TimeTo(News[New].EnterAt - State.Pos) : TimeAtState(Index, News[New].EnterAt);
+				}
+				for (int32 Group = 0; Group < Groups.Num(); ++Group)
+				{
+					if (Groups[Group].First != INDEX_NONE)
+					{
+						GroupTime[Group] = Enters[Groups[Group].First];
+					}
+				}
+				for (int32 New = 0; New < News.Num(); ++New)
+				{
+					const bool bOnMove = News[New].EnterAt > State.Pos;
+					// In a group: free from when the group was entered. In one entered before this move, a later departure
+					// doesn't move that time, so no later departure helps.
+					const int32 Group = GroupOf[New];
+					const double From = Group != INDEX_NONE ? GroupTime[Group] : Enters[New];
+					const bool bFixed = Group != INDEX_NONE && Groups[Group].First == INDEX_NONE;
 					double Retry = 0.0;
 					int32 By = INDEX_NONE;
 					bool bByRank = false;
-					if (!GapAt(News[New].Resource, News[New].Exit, News[New].Via, Enters[New], Gaps[New], Retry, By, bByRank, News[New].EnterAt <= ForcedReach))
+					if (!GapAt(News[New].Resource, News[New].Exit, News[New].Via, From, Gaps[New], Retry, By, bByRank, News[New].EnterAt <= ForcedReach, Group != INDEX_NONE))
 					{
 						NoteBlock(Index, By, News[New].Resource, bByRank, IsNever(Retry));
 						// Entered before the stop, or no waiting: no later departure helps here (a standing train may leave later).
-						if (!bOnMove || !bCanWait || IsNever(Retry))
+						if (!bOnMove || !bCanWait || IsNever(Retry) || bFixed)
 						{
-							if (bOnMove && !bCanWait && !IsNever(Retry))
+							if (bOnMove && !bCanWait && !IsNever(Retry) && !bFixed)
 							{
-								NoteLater(Index, Leave, Retry - Enters[New] + 1e-3);
+								NoteLater(Index, Leave, Retry - From + 1e-3);
 								NoteRefusedWait(Index);
 							}
 							return;
 						}
 						bFits = false;
-						Later = FMath::Max(Later, Leave + (Retry - Enters[New]) + 1e-3);
+						Later = FMath::Max(Later, Leave + (Retry - From) + 1e-3);
 						Cause = By;
 					}
 				}
@@ -1287,7 +1363,16 @@ namespace
 						EndEnter = Enters[New];
 					}
 				}
-				Next.Key = Key;
+				Next.GroupFrom = -1.0;
+				for (int32 Group = 0; Group < Groups.Num(); ++Group)
+				{
+					if (Groups[Group].Until > To + MinMove)
+					{
+						Next.GroupFrom = GroupTime[Group];
+						Next.GroupUntil = Groups[Group].Until;
+					}
+				}
+				Next.Key = Next.GroupFrom >= 0.0 ? HashCombine(Key, GetTypeHash(FMath::RoundToInt64(Next.GroupFrom * 10.0))) : Key;
 				States.Add(Next);
 				++Windows;
 				if (!bCanWait || IsNever(Ends))

@@ -710,6 +710,14 @@ private:
 	// was granted it last time; bCommitted: it can't stop short of it any more): nobody else owns it, and it kept it or
 	// no train that doesn't own it goes first by the plan; otherwise sets the train in the way and why. A train it follows
 	// the same way is added to its followed trains.
+	// Where the front is when the whole body is clear of every switch and crossing zone of the junction group whose
+	// first zone is on route step Index from JunctionAt [cm from the front] on: zones starting before the body has
+	// cleared the last join the group (Docs/Debugging.md, "1.17.0"). The route's end if that is sooner. [cm]
+	float GetGroupEnd(const FATTrafficTrain& State, int32 Index, float JunctionAt) const;
+
+	// The train with a vehicle nearest ahead of the front on this train's path within Until [cm], nullptr if none.
+	const FATTrafficTrain* FindVehicleWithin(const FATTrafficTrain& State, float Until) const;
+
 	bool CanEnter(FATTrafficTrain& Self, const FResourceKey& Key, int32 Index, double Enter, bool bHeldBefore, bool bCommitted,
 		const UFGRailroadTrackConnectionComponent* Via, const UFGRailroadTrackConnectionComponent* Exit, double Now, const FATTrafficTrain*& OutBlocker,
 		FString& OutWhy) const;

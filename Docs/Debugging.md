@@ -1188,6 +1188,40 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 1.17.0: junction groups, as at a path signal
+
+The IB server, 2026-11-28 05:40 to 11-30 18:50 UTC (AT 1.16.0, ST 0.55.8): 113 deadlock rings, most of three trains, at
+a few junction clusters (the Swamp aluminium stations: switches 324 and 333 and the switch before track 2146390197).
+About a quarter of the waits named a train standing on or holding a switch or crossing; another quarter were rings of
+bookings ("its plan has no slot there yet; that train neither stands on nor holds the place"). The user's screenshot
+showed the same: a train left in a roundabout waiting for its exit, and a train turning into a station across the
+other line, both stopped on a junction.
+
+Cause in the core: a plan entered a junction on the strength of what others' bookings said would happen (a docked
+train's estimated departure, a train ahead moving on), and SIPP takes bookings as certain. When one slipped, a train
+already past the point it could stop short of the junction stopped on it. 1.16.0's `CanStandAt` only governs where a
+plan chooses to wait; it can't help a plan that was right when the train entered and went wrong after.
+
+The rule now, in both layers:
+- **Planner** (`FPlanner::Move`): the first switch or crossing zone the front enters on a move begins a junction
+  group; it lasts until the whole body is clear of every zone entered on the way (zones starting before the body has
+  cleared the last one join it, so close junctions are one group). Everything the front enters within the group is
+  checked by `GapAt` from the moment the group was entered (`FState::GroupFrom`, `GroupUntil`), and strictly: a train
+  the same way isn't followed into the group, it has to be gone like any other (`bStrict`). A move that can't have the
+  group from its entry leaves later from where the train may wait before it; inside a group no later departure helps.
+- **Grants** (`GrantFromPlan`): a train that can still stop short of a switch or crossing zone is given it only when
+  no vehicle of any train is on its path up to where its body stands clear of the group (`GetGroupEnd`,
+  `FindVehicleWithin`, plus the stop distance), and every track, switch and crossing zone of the group can be given
+  now; then it is given the whole group, past the usual look-ahead if need be (`GroupTo`). This is the guard against
+  predictions that slip: a docked train still there, a train ahead that stopped.
+
+Throughput cost: a train following another through a junction waits until the one ahead is a train length past the
+group's last zone, as behind a path signal. On plain track nothing changes.
+
+Not done: a train already left on a junction (from before, or by the safeguard) gets out as before; no plan to the
+nearest place it may stand was added, as driving a train somewhere off its timetable needs the drive used for depot
+signals, which empties the timetable and would fight SmartTrains.
+
 ## 1.16.1: why a route search finds nothing
 
 The IB server on 1.16.0 (2026-11-25 20:48 to 2026-11-28 04:22 UTC): 101 deadlocks passed through, 227 reroutes, and

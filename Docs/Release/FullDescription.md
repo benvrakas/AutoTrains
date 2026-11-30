@@ -121,8 +121,10 @@ doesn't cost frame time.
   move, and the stop's set duration when there isn't, so the departure is known as soon as the platforms start (or
   don't). Only stops set to fully load or unload go by how long the train stayed there last time. At a station
   without freight platforms, where the game lets a train go at once, no stay is planned.
-- **Never stuck in a junction.** A train only drives into a stretch it can get through, and it never stops with any
-  part of it on a switch or crossing: it waits before the junction, so the other line stays free. A train queueing
+- **Never stuck in a junction.** A train only drives into a junction (a switch, a crossing, or several close
+  together) when the way on to where its whole body is clear of it is free right then, as at a path signal, and
+  never stops with any part of it on a switch or crossing: it waits before the junction, so the other line stays
+  free. A train queueing
   behind a standing one stops right behind it, short of any switch or crossing.
 - **Brakes it can trust.** Each train measures how hard it really brakes and accelerates at each speed, with the
   slope taken out, and plans with that. Stopping distances and stop points add the slope of the track ahead, so trains

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.17.0
+
+- **Trains no longer get stuck on junctions.** A train used to drive into a junction when the plan said the way on
+  would be free by the time it got there: a docked train would have left, the train ahead would have moved on. When
+  that didn't happen in time, it stopped on the switch or crossing and blocked the other line, which is how most
+  jams at roundabouts and station throats started. Now a train drives into a junction (a switch, a crossing, or
+  several close together) only when the way on to where its whole body is clear of it is free right then, as at a
+  path signal; otherwise it waits before the junction. Trains following each other through a junction keep a little
+  more distance there; on plain track nothing changes.
+
 ## 1.16.1
 
 - **No chat message when a jam is passed through any more.** Admins got a chat line each time the deadlock safeguard

@@ -738,12 +738,22 @@ const FATTrafficTrain* AATTrafficSubsystem::FindVehicleWithin(const FATTrafficTr
 	{
 		return nullptr;
 	}
+	// The route's tracks up to Until: only a train with a vehicle on one of them is measured.
+	TSet<const AFGBuildableRailroadTrack*, DefaultKeyFuncs<const AFGBuildableRailroadTrack*>, TInlineSetAllocator<16>> Tracks;
+	for (const FATRouteStep& Step : State.Route)
+	{
+		Tracks.Add(Step.Track);
+		if (Step.EndDistance - State.FrontAhead >= Until)
+		{
+			break;
+		}
+	}
 	const FATTrafficTrain* Nearest = nullptr;
 	float Best = Until;
 	for (const TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
 	{
 		const FATTrafficTrain& Other = Pair.Value;
-		if (&Other == &State)
+		if (&Other == &State || !Other.Vehicles.ContainsByPredicate([&Tracks](const FATVehicleSpot& Vehicle) { return Tracks.Contains(Vehicle.Track); }))
 		{
 			continue;
 		}

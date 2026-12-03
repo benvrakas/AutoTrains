@@ -241,7 +241,7 @@ Type them in the game chat. A `<train>` is its number from `/at list`, or part o
 |---|---|
 | `/at traffic on` / `off` | Auto Trains drives every self-driving train, or gives the game's signals back. Same as the Traffic control setting. |
 | `/at reroute on` / `off` | Congestion rerouting on or off. Same as the Congestion rerouting setting. |
-| `/at unjam` | Clears every jam at once: each self-driving train that is held up drives through the trains in its way for a train length, as the jam safeguard does after its wait. |
+| `/at unjam [seconds]` | Clears jams by hand: for a minute (or the seconds given, 10 to 600) every train passes through every other, and any train held up in that time drives on through what is in its way. Moving trains keep their plans and their distance, also behind each other, so they stay spread out. |
 | `/at autopilot <train> on` / `off` | Self-driving for one train. |
 | `/at autopilot all on` / `off` | Self-driving for every train. |
 | `/at set <setting> <value>` | Changes a setting, e.g. `/at set DetailedLog on` or `/at set GhostAfterSeconds 120`. The key's case doesn't matter, and a unique part of a key or name works. It is saved to the server's `Configs/AutoTrains.cfg`. |

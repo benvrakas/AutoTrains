@@ -511,7 +511,8 @@ void AATTrafficSubsystem::UpdateTraffic(float DeltaSeconds)
 			if ((State.GhostLeft <= 0.f && !bOnJunction) || WorldNow > State.GhostUntil || !State.bManaged)
 			{
 				State.GhostUntil = -1.0;
-				UE_LOG(LogAutoTrains, Warning, TEXT("traffic: %s has passed through the deadlock"), *TrainName(Train));
+				UE_LOG(LogAutoTrains, Warning, TEXT("traffic: %s has passed through %s"), *TrainName(Train), State.bUnjamGhost ? TEXT("(unjam window over)") : TEXT("the deadlock"));
+				State.bUnjamGhost = false;
 			}
 		}
 		State.RerouteCooldown = FMath::Max(0.f, State.RerouteCooldown - DeltaSeconds);
@@ -523,7 +524,9 @@ void AATTrafficSubsystem::UpdateTraffic(float DeltaSeconds)
 			It.RemoveCurrent();
 		}
 	}
-	GGhosting = false;
+	// The /at unjam window: every train phases through every other while it lasts.
+	UpdateUnjam(GetWorld()->GetTimeSeconds());
+	GGhosting = mUnjamUntil >= 0.0;
 	for (const TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
 	{
 		GGhosting = GGhosting || Pair.Value.GhostUntil >= 0.0;
@@ -1475,10 +1478,28 @@ void AATTrafficSubsystem::GhostThrough(const TArray<const FATTrafficTrain*>& Cha
 	++mPassThroughs;
 }
 
-FString AATTrafficSubsystem::UnjamAll()
+FString AATTrafficSubsystem::UnjamAll(float Seconds)
 {
 	const double Now = GetWorld()->GetTimeSeconds();
-	int32 Count = 0;
+	mUnjamUntil = Now + Seconds;
+	UE_LOG(LogAutoTrains, Warning, TEXT("traffic: UNJAM for %.0f s: every train phases through every other, and trains held up pass through what is in their way (/at unjam)"), Seconds);
+	UpdateUnjam(Now);
+	return FString::Printf(TEXT("Auto Trains: for %.0f s every train passes through every other, and any train held up drives on through what is in its way. Moving trains keep their plans and their distance."), Seconds);
+}
+
+void AATTrafficSubsystem::UpdateUnjam(double Now)
+{
+	if (mUnjamUntil < 0.0)
+	{
+		return;
+	}
+	if (Now >= mUnjamUntil)
+	{
+		mUnjamUntil = -1.0;
+		UE_LOG(LogAutoTrains, Warning, TEXT("traffic: UNJAM window over"));
+		return;
+	}
+	int32 Started = 0;
 	for (TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
 	{
 		FATTrafficTrain& State = Pair.Value;
@@ -1492,13 +1513,15 @@ FString AATTrafficSubsystem::UnjamAll()
 		{
 			continue;
 		}
-		State.GhostUntil = Now + GhostMaxSeconds;
-		State.GhostLeft = State.Length + GhostExtraDistance;
-		++Count;
+		State.GhostUntil = mUnjamUntil;
+		State.GhostLeft = MAX_flt;
+		State.bUnjamGhost = true;
+		++Started;
 	}
-	GGhosting = GGhosting || Count > 0;
-	UE_LOG(LogAutoTrains, Warning, TEXT("traffic: UNJAM: %d trains held up pass through the trains in their way (/at unjam)"), Count);
-	return FString::Printf(TEXT("Auto Trains: %d trains that were held up now pass through the trains in their way for a train length, as the jam safeguard does."), Count);
+	if (Started > 0)
+	{
+		UE_LOG(LogAutoTrains, Log, TEXT("traffic: UNJAM: %d more trains held up pass through until the window ends in %.0f s"), Started, mUnjamUntil - Now);
+	}
 }
 
 bool AATTrafficSubsystem::IsWayTaken(const FATTrafficTrain& State) const
@@ -2444,8 +2467,18 @@ void AATTrafficSubsystem::ApplyAuthority(AFGTrain* Train, float DeltaSeconds)
 	// Behind a leader on shared track: keep able to stop where the leader could stop.
 	float HardFollowLimit = -1.f;
 	FATFollowInfo FollowInfo;
-	// Passing through a deadlock: the trains in its way don't hold it back.
-	const float FollowLimit = State->GhostUntil >= 0.0 ? -1.f : GetFollowLimit(Train, *State, HardFollowLimit, &FollowInfo);
+	// Passing through a deadlock: the trains in its way don't hold it back. In an /at unjam window it still keeps its
+	// distance behind a moving train ahead, so the trains stay spread out; a standing one it passes through.
+	float FollowLimit = State->GhostUntil >= 0.0 && !State->bUnjamGhost ? -1.f : GetFollowLimit(Train, *State, HardFollowLimit, &FollowInfo);
+	if (State->bUnjamGhost && FollowLimit >= 0.f)
+	{
+		const FATTrafficTrain* Leader = FollowInfo.Leader.IsValid() ? mTrains.Find(FollowInfo.Leader) : nullptr;
+		if (!Leader || Leader->Speed < 100.f)
+		{
+			FollowLimit = -1.f;
+			HardFollowLimit = -1.f;
+		}
+	}
 	if (Distance < 0.f && FollowLimit < 0.f)
 	{
 		State->Room = MAX_flt;

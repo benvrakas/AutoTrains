@@ -1188,6 +1188,17 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 1.19.0: /at unjam is a time window
+
+The user (2026-12-03): unjam should let trains pass for a time, not a distance, with a bias to keep them spread out.
+`/at unjam [seconds]` (60 by default, 10 to 600) opens a window (`mUnjamUntil`, `UpdateUnjam` every update): every
+train phases through every other (`GGhosting`), and each managed train held up in it (as in 1.18.0's `UnjamAll`), also
+one held up later in the window, passes through (`GhostUntil` = the window's end, `GhostLeft` unlimited,
+`bUnjamGhost`). A passing train in the window still keeps its follow distance behind a moving train ahead
+(`GetFollowLimit`, ignored only when that train stands, below 1 m/s), and trains not held up drive by their plans, so
+the network doesn't empty into one queue. The safeguard's pass-through (`GhostThrough`) still goes a train length plus
+`GhostExtraDistance` and, since 1.18.1 (not released alone), on until no switch or crossing zone is under the train.
+
 ## 1.18.1: a pass-through ends clear of every junction
 
 On the IB server two `/at unjam` (2026-12-03 05:54 and 05:55 UTC) sent 94 trains through each other; minutes later a

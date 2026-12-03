@@ -308,6 +308,8 @@ struct FATTrafficTrain
 	// Passing through a deadlock: until when at most (world seconds, -1 if not) and how far it still drives so. [cm]
 	double GhostUntil = -1.0;
 	float GhostLeft = 0.f;
+	// Passing through in an /at unjam window: until the window ends, behind a moving train ahead at its distance.
+	bool bUnjamGhost = false;
 	// Since when it has been in some cycle of waiting trains (world seconds, -1 if not), and when it last was: a cycle
 	// whose members change, or whose trains are renamed, is still the same jam for the pass-through timer.
 	double InDeadlockSince = -1.0;
@@ -353,10 +355,14 @@ public:
 	// Turns congestion rerouting on or off (on by default while traffic control is on).
 	FString SetRerouteEnabled(bool bEnabled);
 
-	// /at unjam: every self-driving train held up (waiting for a train, held where it stands, or with a plan that finds no
-	// way) passes through the trains in its way at once, as the deadlock safeguard does after its wait. Returns the chat
-	// line.
-	FString UnjamAll();
+	// The /at unjam window: until when it lasts (world seconds, -1 none), and the trains held up in it start passing.
+	double mUnjamUntil = -1.0;
+	void UpdateUnjam(double Now);
+
+	// /at unjam: for Seconds every train phases through every other, and every self-driving train held up in that time
+	// (waiting for a train, held where it stands, or with a plan that finds no way) passes through what is in its way until
+	// the window ends; moving trains drive by their plans as ever. Returns the chat line.
+	FString UnjamAll(float Seconds);
 
 
 	// Returns true if trains should pass through each other instead of colliding (traffic control and the setting on).

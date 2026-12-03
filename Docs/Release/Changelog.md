@@ -1,10 +1,14 @@
 # Changelog
 
-## 1.18.1
+## 1.19.0
 
-- **Fixed: clearing a jam could leave a train stopped inside a roundabout.** A train passing through a jam (the jam
-  safeguard, or `/at unjam`) did so for a set distance and then stopped wherever it was, sometimes wrapped around a
-  roundabout across every entry. It now passes on until it is clear of every switch and crossing.
+- **`/at unjam` now works for a set time.** For a minute (or `/at unjam <seconds>`, 10 to 600) every train passes
+  through every other, and any train that is held up in that time drives on through what is in its way, also one
+  that gets stuck during the minute. Trains that are moving keep their plans and their distance, also behind each
+  other, so they stay spread out instead of bunching up.
+- **Fixed: the jam safeguard could leave a train stopped inside a roundabout.** A train passing through a jam did so
+  for a set distance and then stopped wherever it was, sometimes wrapped around a roundabout across every entry. It
+  now passes on until it is clear of every switch and crossing.
 
 ## 1.18.0
 

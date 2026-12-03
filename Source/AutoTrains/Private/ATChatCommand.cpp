@@ -177,7 +177,7 @@ AATChatCommand::AATChatCommand()
 	Aliases.Add(TEXT("autotrains"));
 	MinNumberOfArguments = 1;
 	bOnlyUsableByPlayer = true;
-	Usage = NSLOCTEXT("AutoTrains", "ChatUsage", "/at monitor | traffic on|off|status | unjam | reroute on|off | list | autopilot <train|all> on|off | removesignals confirm | settings | set <setting> <value> | where [<place>|clear] | tp <place>|back   (<train> = number from /at list, or part of its name; <place> = x y z in metres, a name from the log, or a train)");
+	Usage = NSLOCTEXT("AutoTrains", "ChatUsage", "/at monitor | traffic on|off|status | unjam [seconds] | reroute on|off | list | autopilot <train|all> on|off | removesignals confirm | settings | set <setting> <value> | where [<place>|clear] | tp <place>|back   (<train> = number from /at list, or part of its name; <place> = x y z in metres, a name from the log, or a train)");
 }
 
 FString AATChatCommand::MarkLocation(UWorld* World, const APlayerController* Player, const FVector& Location, const FString& Label)
@@ -318,7 +318,7 @@ EExecutionStatus AATChatCommand::ExecuteCommand_Implementation(UCommandSender* S
 			return EExecutionStatus::COMPLETED;
 		}
 	}
-	if (Verb == TEXT("unjam") && Arguments.Num() == 1)
+	if (Verb == TEXT("unjam") && Arguments.Num() <= 2)
 	{
 		AATTrafficSubsystem* Traffic = AATTrafficSubsystem::Get(this);
 		if (!Traffic)
@@ -326,7 +326,8 @@ EExecutionStatus AATChatCommand::ExecuteCommand_Implementation(UCommandSender* S
 			Sender->SendChatMessage(TEXT("Auto Trains: traffic subsystem missing."), FLinearColor::Red);
 			return EExecutionStatus::UNCOMPLETED;
 		}
-		Sender->SendChatMessage(Traffic->UnjamAll());
+		const float Seconds = Arguments.Num() == 2 ? FMath::Clamp(FCString::Atof(*Arguments[1]), 10.f, 600.f) : 60.f;
+		Sender->SendChatMessage(Traffic->UnjamAll(Seconds));
 		return EExecutionStatus::COMPLETED;
 	}
 	if (Verb == TEXT("reroute") && Arguments.Num() == 2)

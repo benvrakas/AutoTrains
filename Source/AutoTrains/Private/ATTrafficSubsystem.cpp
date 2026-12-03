@@ -1472,6 +1472,32 @@ void AATTrafficSubsystem::GhostThrough(const TArray<const FATTrafficTrain*>& Cha
 	++mPassThroughs;
 }
 
+FString AATTrafficSubsystem::UnjamAll()
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+	int32 Count = 0;
+	for (TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
+	{
+		FATTrafficTrain& State = Pair.Value;
+		const AFGTrain* Train = State.Train.Get();
+		if (!Train || !State.bManaged || Train->IsDocked() || State.GhostUntil >= 0.0)
+		{
+			continue;
+		}
+		const bool bHeldUp = State.BlockedBy.IsValid() || State.bHeldInPlace || State.PlanFailedSince >= 0.0 || State.WaitingSeconds > 1.f;
+		if (!bHeldUp)
+		{
+			continue;
+		}
+		State.GhostUntil = Now + GhostMaxSeconds;
+		State.GhostLeft = State.Length + GhostExtraDistance;
+		++Count;
+	}
+	GGhosting = GGhosting || Count > 0;
+	UE_LOG(LogAutoTrains, Warning, TEXT("traffic: UNJAM: %d trains held up pass through the trains in their way (/at unjam)"), Count);
+	return FString::Printf(TEXT("Auto Trains: %d trains that were held up now pass through the trains in their way for a train length, as the jam safeguard does."), Count);
+}
+
 bool AATTrafficSubsystem::IsWayTaken(const FATTrafficTrain& State) const
 {
 	const FATTrafficTrain* Blocker = mTrains.Find(State.BlockedBy);

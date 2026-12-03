@@ -767,6 +767,52 @@ const FATTrafficTrain* AATTrafficSubsystem::FindVehicleWithin(const FATTrafficTr
 	return Nearest;
 }
 
+const FATTrafficTrain* AATTrafficSubsystem::FindPhysicalHold(const FATTrafficTrain& State) const
+{
+	if (!State.bManaged || State.Speed >= StandingSpeed || State.Route.Num() == 0 || State.GhostUntil >= 0.0)
+	{
+		return nullptr;
+	}
+	// Close ahead on plain track, as a train queues behind another.
+	const float Close = GetStopDistance() + FollowStuckDistance;
+	// The first switch or crossing zone ahead of the front: waiting at it, held by anything up to where the body would
+	// stand clear of its junction group.
+	for (int32 Step = 0; Step < State.Route.Num(); ++Step)
+	{
+		const FATRouteStep& Each = State.Route[Step];
+		const float Begin = Each.EndDistance - Each.Track->GetLength() - State.FrontAhead;
+		if (Begin > Close + GetClearance())
+		{
+			break;
+		}
+		float JunctionAt = MAX_flt;
+		const int32 Joint = Step > 0 ? GetJoint(State.Route[Step - 1].Exit) : INDEX_NONE;
+		if (Joint != INDEX_NONE && Begin - GetJointFoulDistance(Joint) > 0.f)
+		{
+			JunctionAt = Begin - GetJointFoulDistance(Joint);
+		}
+		for (const FATZone& Zone : GetZones(Each.Track))
+		{
+			float From = 0.f;
+			float To = 0.f;
+			GetZoneAlong(Zone, Each.Track, Each.Exit, From, To);
+			if (Begin + From > 0.f)
+			{
+				JunctionAt = FMath::Min(JunctionAt, Begin + From);
+			}
+		}
+		if (JunctionAt <= Close)
+		{
+			return FindVehicleWithin(State, GetGroupEnd(State, Step, JunctionAt) + GetStopDistance());
+		}
+		if (JunctionAt < MAX_flt)
+		{
+			break;
+		}
+	}
+	return FindVehicleWithin(State, Close);
+}
+
 void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 {
 	// What the train held from its last grant.
@@ -1146,6 +1192,11 @@ float AATTrafficSubsystem::GetStandRoom(const FATTrafficTrain& Other) const
 	{
 		return !Train->IsDocked() && !Train->IsSelfDrivingEnabled() ? 0.f : -1.f;
 	}
+	// Held where it stands: planned as standing there until it isn't.
+	if (Other.bHeldInPlace)
+	{
+		return 0.f;
+	}
 	if (!Other.bHasPlan || Other.PlanDepart < 0.0 || !IsOpen(Other.PlanDepart))
 	{
 		return -1.f;
@@ -1474,6 +1525,21 @@ void AATTrafficSubsystem::StartPlanCycle(double Now, float DeltaSeconds, bool bW
 		const int32* Node = Connection ? Graph.ConnectionIndex.Find(Connection) : nullptr;
 		return Node ? *Node : INDEX_NONE;
 	};
+	// One source of truth (Docs/Debugging.md, "1.18.0"): a self-driving train something physically holds where it stands is
+	// booked as standing there for good, like a train nobody drives, so no plan counts on it moving as its plan said. All
+	// are known before any turn is filled, as the trains behind one read it (GetStandRoom).
+	for (const FTurn& Turn : Turns)
+	{
+		FATTrafficTrain& State = *Turn.State;
+		const FATTrafficTrain* Hold = Turn.Kind == 2 ? FindPhysicalHold(State) : nullptr;
+		if (Hold && !State.bHeldInPlace)
+		{
+			UE_LOG(LogAutoTrains, Verbose, TEXT("planner: %s is held where it stands by %s: planned as standing until it isn't"), *NameOf(State.Train.Get()),
+				*NameOf(Hold->Train.Get()));
+		}
+		State.bHeldInPlace = Hold != nullptr;
+		State.HeldInPlaceBy = Hold ? Hold->Train : nullptr;
+	}
 	Cycle->Trains.SetNum(Turns.Num());
 	for (int32 Slot = 0; Slot < Turns.Num(); ++Slot)
 	{
@@ -1481,7 +1547,7 @@ void AATTrafficSubsystem::StartPlanCycle(double Now, float DeltaSeconds, bool bW
 		FATSippTrain& Out = Cycle->Trains[Slot];
 		AFGTrain* Train = State.Train.Get();
 		Out.Rank = State.PlanRank;
-		if (Turns[Slot].Kind == 2)
+		if (Turns[Slot].Kind == 2 && !State.bHeldInPlace)
 		{
 			FillSippTrain(State, Graph, SlotOf, Out);
 			Out.Turn = EATSippTurn::Plan;
@@ -1729,6 +1795,23 @@ void AATTrafficSubsystem::ApplyPlanCycle()
 		if (State && State->bManaged && Input.Turn == EATSippTurn::Plan && Input.Kind == EATSippKind::Moving && Cycle->Results[Slot].bPlanned)
 		{
 			ApplyPlan(*State, *Cycle, Slot);
+		}
+		else if (State && State->bManaged && State->bHeldInPlace && Input.Turn == EATSippTurn::Standing)
+		{
+			// Held where it stands: no slot anywhere ahead until it is planned again; it waits for what holds it.
+			State->bHasPlan = false;
+			State->PlanTrackEnter.Reset();
+			State->PlanJointEnter.Reset();
+			State->PlanTrackLocked.Reset();
+			State->PlanJointLocked.Reset();
+			State->PlanCrossingEnter.Reset();
+			State->PlanCrossingLocked.Reset();
+			State->PlanDepart = -1.0;
+			State->bPlanWaitHere = false;
+			State->PlanWaitExit = nullptr;
+			State->PlanWaitFor = State->HeldInPlaceBy;
+			State->PlanFailedSince = -1.0;
+			State->PlanFailure.Reset();
 		}
 	}
 }
@@ -2247,6 +2330,12 @@ void AATTrafficSubsystem::UpdatePlannedTraffic(float DeltaSeconds)
 		{
 			Bookings += Pair.Value.Num();
 		}
+		int32 HeldNow = 0;
+		for (const TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
+		{
+			HeldNow += Pair.Value.bHeldInPlace ? 1 : 0;
+		}
+		UE_LOG(LogAutoTrains, Log, TEXT("planner: %d trains held where they stand now"), HeldNow);
 		UE_LOG(LogAutoTrains, Log, TEXT("planner: last %.0f s: %d trains (%d driving), %d bookings now, %.2f ms per update; %d cycles, %.1f ms each on a worker, %d updates waited for one, %d trains moved up after a failed plan; %d plans, %d with a wait, %d failed, %d failed plans naming no train (%d out of room), %d too close to a new stop to stop, %d left standing on another train's way, %d committed conflicts, %d reroutes, %d departures predicted"),
 			PlanSummarySeconds, mStateOf.Num(), Driving.Num(), Bookings, mPlanUpdates > 0 ? mPlanSeconds * 1000.0 / mPlanUpdates : 0.0, mCycles,
 			mCycles > 0 ? mCycleMilliseconds / mCycles : 0.0, mCyclesLate, mPlanReorders, mPlans, mPlanWaits, mPlanFailures, mPlanUnnamed, mPlanOutOfRoom, mPlanTooClose, mPlanStoodInWay, mPlanCommitted,

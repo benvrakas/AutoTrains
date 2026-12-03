@@ -190,6 +190,10 @@ struct FATTrafficTrain
 	// Whether it was in a deadlock at the last update, and whether it has waited the deadlock wait time for a train
 	// nobody drives (parked, or driven by hand).
 	bool bInDeadlock = false;
+	// Held where it stands by another train's vehicle (FindPhysicalHold) as the last planning cycle began: planned as
+	// standing there for good, with no plan of its own, until it isn't (Docs/Debugging.md, "1.18.0").
+	bool bHeldInPlace = false;
+	TWeakObjectPtr<AFGTrain> HeldInPlaceBy;
 	bool bWaitsForParked = false;
 	// The last switch reported as set for another train as it reached it.
 	const UFGRailroadTrackConnectionComponent* WrongSwitch = nullptr;
@@ -348,6 +352,11 @@ public:
 
 	// Turns congestion rerouting on or off (on by default while traffic control is on).
 	FString SetRerouteEnabled(bool bEnabled);
+
+	// /at unjam: every self-driving train held up (waiting for a train, held where it stands, or with a plan that finds no
+	// way) passes through the trains in its way at once, as the deadlock safeguard does after its wait. Returns the chat
+	// line.
+	FString UnjamAll();
 
 
 	// Returns true if trains should pass through each other instead of colliding (traffic control and the setting on).
@@ -717,6 +726,11 @@ private:
 
 	// The train with a vehicle nearest ahead of the front on this train's path within Until [cm], nullptr if none.
 	const FATTrafficTrain* FindVehicleWithin(const FATTrafficTrain& State, float Until) const;
+
+	// What holds a standing self-driving train where it is, whatever any plan says: a vehicle of another train on its way
+	// on up to where it would stand clear of the junction it waits at, or close ahead of it on plain track. nullptr if
+	// nothing does.
+	const FATTrafficTrain* FindPhysicalHold(const FATTrafficTrain& State) const;
 
 	bool CanEnter(FATTrafficTrain& Self, const FResourceKey& Key, int32 Index, double Enter, bool bHeldBefore, bool bCommitted,
 		const UFGRailroadTrackConnectionComponent* Via, const UFGRailroadTrackConnectionComponent* Exit, double Now, const FATTrafficTrain*& OutBlocker,

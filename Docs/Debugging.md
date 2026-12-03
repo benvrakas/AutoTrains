@@ -1188,6 +1188,35 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 1.18.0: one source of truth for held trains; /at unjam
+
+The IB server on 1.17.0 (2026-12-01 03:46 to 12-03 05:17 UTC): deadlock rings 0.2/h (from 7.1/h), no pass-throughs,
+failed plans 1.7 % (from 5.0 %), but from 12-03 00:05 UTC 33 of 68 trains stood in chains for hours, ending at 7
+trains whose plans said "go in 20 to 50 s" while the grant held them ("may drive 0 m", 18,662 s). The junction check
+held a train 56,011 times in 23 h. No ring, so no deadlock and no pass-through.
+
+Cause: the planner booked a held train's plan (it moves on in 20 s) and every train behind or across it planned on that
+promise, while the grant, going by vehicles, kept it where it was. The planner and the grant disagreed about trains
+the grant holds.
+
+Now (`FindPhysicalHold`, `StartPlanCycle`): as a cycle begins, a standing self-driving train is *held in place* when a
+vehicle of another train is on its way on up to where its body would stand clear of the junction group it waits at
+(within the stop distance plus `FollowStuckDistance` of its front), or within that distance ahead on plain track. A
+held train gets a standing turn, booked where it stands until never, like a train nobody drives; it has no plan of its
+own (its plan slots are cleared, so its grant gives it nothing new) and waits for what holds it (`PlanWaitFor`, so a
+ring of held trains is a deadlock the detector sees). Trains behind it count it as standing for good
+(`GetStandRoom` 0). The next cycle after nothing holds it, it is planned as usual. The minute summary says how many
+trains are held where they stand.
+
+With 1.17.0's junction groups this is one rule for both layers: a train enters a junction only when the way on to
+where it stands clear is free in the bookings (planner) and of vehicles (grant), and a train that can't move is
+booked as not moving.
+
+`/at unjam` (host or server admin, `UnjamAll`): every self-driving train that is held up (waiting for a train, held in
+place, or with a failed plan), not docked, passes through the trains in its way for a train length and
+`GhostExtraDistance`, as `GhostThrough` does for one train of a deadlock after `GhostAfterSeconds`. Logged as
+`traffic: UNJAM`.
+
 ## 1.17.0: junction groups, as at a path signal
 
 The IB server, 2026-11-28 05:40 to 11-30 18:50 UTC (AT 1.16.0, ST 0.55.8): 113 deadlock rings, most of three trains, at

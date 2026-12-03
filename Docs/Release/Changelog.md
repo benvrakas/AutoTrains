@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.18.0
+
+- **Fixed: long standstills where trains waited behind trains that never moved.** A train held where it stood (a
+  train in its way past the junction ahead, or right ahead of it) was still planned as if it would move on in a few
+  seconds, and every train behind or across it planned on that. Whole chains of trains then waited for hours. Now a
+  train that something physically holds is planned as standing where it is until it is free, so the others plan
+  around it as it is, and a ring of such trains shows as a deadlock the safeguard clears.
+- **New command `/at unjam`** (host or server admin): every train that is held up drives through the trains in its
+  way for a train length at once, as the jam safeguard does after its wait. For clearing a jammed network by hand.
+
 ## 1.17.0
 
 - **Trains no longer get stuck on junctions.** A train used to drive into a junction when the plan said the way on

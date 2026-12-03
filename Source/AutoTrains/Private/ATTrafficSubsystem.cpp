@@ -505,7 +505,10 @@ void AATTrafficSubsystem::UpdateTraffic(float DeltaSeconds)
 		if (State.GhostUntil >= 0.0)
 		{
 			State.GhostLeft -= State.Speed * DeltaSeconds;
-			if (State.GhostLeft <= 0.f || WorldNow > State.GhostUntil || !State.bManaged)
+			// It passes on until its whole body is clear of every switch and crossing, so it never ends a pass-through on a
+			// junction (in a roundabout, blocking every entry); GhostMaxSeconds still bounds it.
+			const bool bOnJunction = State.OccupiedJoints.Num() > 0 || State.OccupiedCrossings.Num() > 0;
+			if ((State.GhostLeft <= 0.f && !bOnJunction) || WorldNow > State.GhostUntil || !State.bManaged)
 			{
 				State.GhostUntil = -1.0;
 				UE_LOG(LogAutoTrains, Warning, TEXT("traffic: %s has passed through the deadlock"), *TrainName(Train));

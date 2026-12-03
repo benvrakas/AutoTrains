@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.18.1
+
+- **Fixed: clearing a jam could leave a train stopped inside a roundabout.** A train passing through a jam (the jam
+  safeguard, or `/at unjam`) did so for a set distance and then stopped wherever it was, sometimes wrapped around a
+  roundabout across every entry. It now passes on until it is clear of every switch and crossing.
+
 ## 1.18.0
 
 - **Fixed: long standstills where trains waited behind trains that never moved.** A train held where it stood (a

@@ -1188,6 +1188,14 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 1.18.1: a pass-through ends clear of every junction
+
+On the IB server two `/at unjam` (2026-12-03 05:54 and 05:55 UTC) sent 94 trains through each other; minutes later a
+long train stood wrapped around a roundabout, across its switches, with every entry blocked and its exit queued. A
+pass-through (`GhostThrough`, `UnjamAll`) ended after the train's length plus `GhostExtraDistance` wherever the train
+was. Now it goes on until no switch zone or crossing zone is under the train (`OccupiedJoints`, `OccupiedCrossings`),
+still within `GhostMaxSeconds`.
+
 ## 1.18.0: one source of truth for held trains; /at unjam
 
 The IB server on 1.17.0 (2026-12-01 03:46 to 12-03 05:17 UTC): deadlock rings 0.2/h (from 7.1/h), no pass-throughs,

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.1.0
+
+- **Fixed: two trains entering a roundabout or busy junction from different sides could wait on each other for
+  good.** Each had the first booking on a different part of the junction, and each waited for the other. Now only
+  who is first at the junction's entry counts; inside it, a train goes when the way to where it clears the junction
+  is free.
+- **Trains that stand still in the way of others are now reported and passed.** A train that another mod drives but
+  that stood still with no path or no plan held up every train behind it, and the jam safeguard didn't see it. It is
+  now reported (IDLE in the log, with why it stands) and, with the safeguard on, the trains behind it pass through it.
+- **Log:** every 5 minutes, each train that has stood 5 minutes or more outside a station gets a line saying why:
+  self-driving, the game's own error, its timetable and next stop, its path and its plan.
+
 ## 2.0.0
 
 - **Trains reserve only the stretch just ahead of them.** Until now each train booked its whole trip to its next

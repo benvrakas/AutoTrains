@@ -1188,6 +1188,29 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 2.1.0: booking order only at a junction group's entry; idle trains in the way
+
+IB server, 2026-12-03 (AT 2.0.0, ST 0.57.0): 27 trains stood the whole day. Two causes.
+
+Junction groups (1.17.0) granted a group only when every resource in it, as far as the train's body clears it, was
+free and booked for this train first. Two trains entering one roundabout from different sides were each booked first
+on a different crossing of the group, so each refused the other ("crossing 51 in the same junction group: booked
+first") and neither went. Booking order now decides only at the group's entry (`CanEnter(..., bOrder)`: true for the
+first joint, track and zone of the group, false for the rest); further in, only whether the resource is free right
+then counts, as at a path signal.
+
+The deadlock detector reported only rings of trains that wait on each other (STUCK) and trains no one drives (BLOCKED).
+A train that SmartTrains drives but that stood still with no plan or no path (self-driving on, not docked, not
+waiting on anything, under 1 m/s for `DeadlockWaitSeconds`) was neither, so the 46 trains queued behind ST's stalled
+delivery at Train Station 142 showed as a long wait chain and nothing else. Such a train now ends a chain as IDLE:
+"traffic: IDLE: ..." with `DescribeStanding` (self-driving on or off, driven by AT or not, the game's self-driving
+error, timetable stops and next station, the game's path and AT's route in tracks, plan state, held by, blocked
+reason, passing through). With the safeguard on, once the chain has stood `GhostAfterSeconds` the train behind passes
+through it ("traffic: BLOCKED PASSED THROUGH" / "IDLE PASSED THROUGH"), as for trains no one drives.
+
+Every 300 s each train that has stood that long, not docked, gets a line "traffic: STANDING <train> for N s on
+<track>: <DescribeStanding>", then a count. A train that stands for good is then explained in the log without guessing.
+
 ## 2.0.0: bookings are short-range reservations
 
 Since 1.7 the planner grew one rule per jam (1.8 to 1.19): standing places, junction groups, held trains, priority

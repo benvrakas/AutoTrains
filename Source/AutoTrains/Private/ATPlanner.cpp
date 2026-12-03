@@ -605,7 +605,7 @@ bool AATTrafficSubsystem::FindLeg(const FATTrafficTrain& State, AFGBuildableRail
 
 bool AATTrafficSubsystem::CanEnter(FATTrafficTrain& Self, const FResourceKey& Key, int32 Index, double Enter, bool bHeldBefore, bool bCommitted,
 	const UFGRailroadTrackConnectionComponent* Via, const UFGRailroadTrackConnectionComponent* Exit, double Now, const FATTrafficTrain*& OutBlocker,
-	FString& OutWhy) const
+	FString& OutWhy, bool bOrder) const
 {
 	const AFGTrain* SelfTrain = Self.Train.Get();
 	// Without a slot in its plan nothing new is given, but what it held from its last grant it keeps, and what it can't
@@ -622,8 +622,10 @@ bool AATTrafficSubsystem::CanEnter(FATTrafficTrain& Self, const FResourceKey& Ke
 	// follow limit keeps the distance.
 	auto IsFollowed = [this, &Self](const FATTrafficTrain* Other) { return Other && Other->bManaged && GetRouteOrder(Self, *Other) > 0; };
 	// Among trains that don't own it, the plan's order decides: a train ahead on this route first, then the earlier
-	// booking. What this train was granted before it keeps, except behind a train ahead of it on its route.
-	if (const TArray<FBooking>* Bookings = mBookings.Find(Key))
+	// booking. What this train was granted before it keeps, except behind a train ahead of it on its route. Not inside a
+	// junction group it was given (bOrder false): the order decided who entered the group first, and the group is its
+	// own until it is through (Docs/Debugging.md, "2.1.0").
+	if (const TArray<FBooking>* Bookings = bOrder ? mBookings.Find(Key) : nullptr)
 	{
 		for (const FBooking& Booking : *Bookings)
 		{
@@ -983,7 +985,7 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 			{
 				FResourceKey Key;
 				Key.Track = Each.Track;
-				if (!CanEnter(State, Key, Step, TrackEnter(Each.Track), HeldTracks.Contains(Each.Track), Step <= Commit, nullptr, Each.Exit, Now, OutBlocker, OutWhy))
+				if (!CanEnter(State, Key, Step, TrackEnter(Each.Track), HeldTracks.Contains(Each.Track), Step <= Commit, nullptr, Each.Exit, Now, OutBlocker, OutWhy, false))
 				{
 					OutWhy = FString::Printf(TEXT("%s in the same junction group: %s"), *ResourceName(Each.Track, INDEX_NONE), *OutWhy);
 					return false;
@@ -995,7 +997,7 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 			{
 				FResourceKey Key;
 				Key.Joint = Joint;
-				if (!CanEnter(State, Key, Step, JointEnter(Joint), HeldJoints.Contains(Joint), Step <= Commit, Entry, Each.Exit, Now, OutBlocker, OutWhy))
+				if (!CanEnter(State, Key, Step, JointEnter(Joint), HeldJoints.Contains(Joint), Step <= Commit, Entry, Each.Exit, Now, OutBlocker, OutWhy, false))
 				{
 					OutWhy = FString::Printf(TEXT("the switch before %s in the same junction group: %s"), *ResourceName(Each.Track, INDEX_NONE), *OutWhy);
 					return false;
@@ -1012,7 +1014,7 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 				}
 				FResourceKey Key;
 				Key.Crossing = Zone.Crossing;
-				if (!CanEnter(State, Key, Step, CrossingEnter(Zone.Crossing), HeldCrossings.Contains(Zone.Crossing), Step <= Commit, nullptr, Each.Exit, Now, OutBlocker, OutWhy))
+				if (!CanEnter(State, Key, Step, CrossingEnter(Zone.Crossing), HeldCrossings.Contains(Zone.Crossing), Step <= Commit, nullptr, Each.Exit, Now, OutBlocker, OutWhy, false))
 				{
 					OutWhy = FString::Printf(TEXT("%s in the same junction group: %s"), *ResourceName(nullptr, INDEX_NONE, Zone.Crossing), *OutWhy);
 					return false;
@@ -1048,8 +1050,9 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 		{
 			FResourceKey Key;
 			Key.Joint = Joint;
-			if (!CanEnter(State, Key, Index, JointEnter(Joint), HeldJoints.Contains(Joint), Index <= Commit, Entry, Step.Exit, Now, Blocker, Why)
-				|| (Index > Commit && !GroupClear(Index, Begin - GetJointFoulDistance(Joint), Blocker, Why)))
+			const float JointAt = Begin - GetJointFoulDistance(Joint);
+			if (!CanEnter(State, Key, Index, JointEnter(Joint), HeldJoints.Contains(Joint), Index <= Commit, Entry, Step.Exit, Now, Blocker, Why, JointAt >= GroupTo)
+				|| (Index > Commit && !GroupClear(Index, JointAt, Blocker, Why)))
 			{
 				Where = FString::Printf(TEXT("the switch before %s"), *ResourceName(Step.Track, INDEX_NONE));
 				bBlocked = true;
@@ -1059,7 +1062,7 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 		{
 			FResourceKey Key;
 			Key.Track = Step.Track;
-			if (!CanEnter(State, Key, Index, TrackEnter(Step.Track), HeldTracks.Contains(Step.Track), Index <= Commit, nullptr, Step.Exit, Now, Blocker, Why))
+			if (!CanEnter(State, Key, Index, TrackEnter(Step.Track), HeldTracks.Contains(Step.Track), Index <= Commit, nullptr, Step.Exit, Now, Blocker, Why, Begin >= GroupTo))
 			{
 				Where = ResourceName(Step.Track, INDEX_NONE);
 				bBlocked = true;
@@ -1104,7 +1107,7 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 				}
 				FResourceKey Key;
 				Key.Crossing = Zone.Value;
-				if (!CanEnter(State, Key, Index, CrossingEnter(Zone.Value), HeldCrossings.Contains(Zone.Value), Index <= Commit, nullptr, Step.Exit, Now, Blocker, Why)
+				if (!CanEnter(State, Key, Index, CrossingEnter(Zone.Value), HeldCrossings.Contains(Zone.Value), Index <= Commit, nullptr, Step.Exit, Now, Blocker, Why, Zone.Key >= GroupTo)
 					|| (Index > Commit && Zone.Key > 0.f && !GroupClear(Index, Zone.Key, Blocker, Why)))
 				{
 					Where = ResourceName(nullptr, INDEX_NONE, Zone.Value);

@@ -36,6 +36,8 @@ namespace
 	// this long. [cm] [s]
 	constexpr float GhostExtraDistance = 30000.f;
 	constexpr double GhostMaxSeconds = 120.0;
+	// How long a train stands (not docked) before the STANDING lines name it, and how often they are written. [s]
+	constexpr double StandingLogSeconds = 300.0;
 	// Tracks the two vehicles of the last contact let through were on, and the trains on them at the next update.
 	TWeakObjectPtr<AFGBuildableRailroadTrack> GPhaseTrack;
 	TWeakObjectPtr<AFGBuildableRailroadTrack> GPhaseOtherTrack;
@@ -1637,6 +1639,14 @@ void AATTrafficSubsystem::LogDeadlocks()
 		const AFGTrain* Train = State ? State->Train.Get() : nullptr;
 		return Train && !State->bManaged && !Train->IsDocked() && !Train->IsSelfDrivingEnabled();
 	};
+	// Self-driving and standing still that long, not docked and not waiting for anything: nothing in traffic holds it,
+	// so it holds the others for good (no timetable, no path, a stop it can't reach; Docs/Debugging.md, "2.1.0").
+	auto IsIdle = [this, &IsWaiting](const FATTrafficTrain* State)
+	{
+		const AFGTrain* Train = State ? State->Train.Get() : nullptr;
+		return Train && Train->IsSelfDrivingEnabled() && !Train->IsDocked() && !IsWaiting(State) && State->Speed < 100.f
+			&& State->StoppedSeconds >= ATTuning::DeadlockWaitSeconds && State->GhostUntil < 0.0;
+	};
 	TMap<const FATTrafficTrain*, TArray<FString>> BehindOf;
 	TSet<const FATTrafficTrain*> InStall;
 	for (TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
@@ -1660,7 +1670,8 @@ void AATTrafficSubsystem::LogDeadlocks()
 			Root = Next;
 		}
 		const bool bStuck = Root->UnnamedWaitSeconds >= ATTuning::DeadlockWaitSeconds;
-		if (!bStuck && !IsUndriven(mTrains.Find(Root->BlockedBy)))
+		const FATTrafficTrain* End = mTrains.Find(Root->BlockedBy);
+		if (!bStuck && !IsUndriven(End) && !IsIdle(End))
 		{
 			continue;
 		}
@@ -1676,8 +1687,10 @@ void AATTrafficSubsystem::LogDeadlocks()
 		FATTrafficTrain* Root = mTrains.Find(Stall.Key->Train);
 		const FATTrafficTrain* By = mTrains.Find(Root->BlockedBy);
 		const bool bParked = IsUndriven(By);
+		const bool bIdle = !bParked && IsIdle(By);
 		Root->bWaitsForParked = bParked;
-		const FString Signature = (bParked ? TEXT("parked|") : TEXT("stuck|")) + FString::Printf(TEXT("%p|%p"), Root->Train.Get(), bParked ? By->Train.Get() : nullptr);
+		const FString Signature = (bParked ? TEXT("parked|") : bIdle ? TEXT("idle|") : TEXT("stuck|")) + FString::Printf(TEXT("%p|%p"), Root->Train.Get(),
+			bParked || bIdle ? By->Train.Get() : nullptr);
 		FDeadlockSeen* Seen = mDeadlocks.Find(Signature);
 		const bool bNew = !Seen;
 		if (bNew)
@@ -1685,6 +1698,16 @@ void AATTrafficSubsystem::LogDeadlocks()
 			Seen = &mDeadlocks.Add(Signature, {Now, Now});
 		}
 		Seen->Last = Now;
+		// Held for good by a train that won't move (nobody drives it, or it stands idle): the train at the head of the queue
+		// passes through it after the safeguard's wait, as through a deadlock, and the next one after it.
+		if ((bParked || bIdle) && mSettings.bGhostDeadlocks && Now - Seen->First >= mSettings.GhostAfterSeconds && Root->GhostUntil < 0.0)
+		{
+			UE_LOG(LogAutoTrains, Warning, TEXT("traffic: %s PASSED THROUGH: %s passes %s after %.0f s (%s)"), bParked ? TEXT("BLOCKED") : TEXT("IDLE"),
+				*TrainName(Root->Train.Get()), *TrainName(By->Train.Get()), Now - Seen->First, *DescribeStanding(*By));
+			TArray<const FATTrafficTrain*> Chain;
+			Chain.Add(Root);
+			GhostThrough(Chain, Now - Seen->First);
+		}
 		if (!bNew)
 		{
 			continue;
@@ -1699,6 +1722,12 @@ void AATTrafficSubsystem::LogDeadlocks()
 			Fault = FString::Printf(TEXT("%s %s has waited %.0f s for %s, which nobody drives (parked, or driven by hand) on %s: %s; %s\n"), *Stamp, *TrainName(Root->Train.Get()),
 				Root->WaitingSeconds, *TrainName(By->Train.Get()), *Where, *Root->BlockedReason, *Behind);
 		}
+		else if (bIdle)
+		{
+			const FString Where = By->Vehicles.Num() > 0 ? TrackName(By->Vehicles[0].Track) : TEXT("no track");
+			Fault = FString::Printf(TEXT("%s %s has waited %.0f s for %s, which has stood idle %.0f s on %s, waiting for nothing (%s): %s; %s\n"), *Stamp,
+				*TrainName(Root->Train.Get()), Root->WaitingSeconds, *TrainName(By->Train.Get()), By->StoppedSeconds, *Where, *DescribeStanding(*By), *Root->BlockedReason, *Behind);
+		}
 		else
 		{
 			Fault = FString::Printf(TEXT("%s %s has waited %.0f s with no train to wait for: %s; %s\n"), *Stamp, *TrainName(Root->Train.Get()), Root->UnnamedWaitSeconds,
@@ -1706,7 +1735,7 @@ void AATTrafficSubsystem::LogDeadlocks()
 			Root->RerouteCooldown = 0.f;
 			Root->RerouteTimer = 0.f;
 		}
-		UE_LOG(LogAutoTrains, Warning, TEXT("traffic: %s: %s"), bParked ? TEXT("BLOCKED") : TEXT("STUCK"), *Fault.TrimEnd());
+		UE_LOG(LogAutoTrains, Warning, TEXT("traffic: %s: %s"), bParked ? TEXT("BLOCKED") : bIdle ? TEXT("IDLE") : TEXT("STUCK"), *Fault.TrimEnd());
 		WriteFault(Fault);
 	}
 	for (auto It = mDeadlocks.CreateIterator(); It; ++It)
@@ -1727,6 +1756,55 @@ void AATTrafficSubsystem::LogDeadlocks()
 	{
 		Pair.Value.bDeadlocked = InCycle.Contains(&Pair.Value) || InStall.Contains(&Pair.Value);
 	}
+	// Every StandingLogSeconds, each train that has stood that long, not docked: everything needed to tell why.
+	if (Now - mStandingLogAt >= StandingLogSeconds)
+	{
+		mStandingLogAt = Now;
+		int32 Count = 0;
+		for (const TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
+		{
+			const FATTrafficTrain& State = Pair.Value;
+			const AFGTrain* Train = State.Train.Get();
+			if (!Train || Train->IsDocked() || State.StoppedSeconds < StandingLogSeconds)
+			{
+				continue;
+			}
+			++Count;
+			const FString Where = State.Vehicles.Num() > 0 ? TrackName(State.Vehicles[0].Track) : TEXT("no track");
+			UE_LOG(LogAutoTrains, Log, TEXT("traffic: STANDING %s for %.0f s on %s: %s"), *TrainName(Train), State.StoppedSeconds, *Where, *DescribeStanding(State));
+		}
+		UE_LOG(LogAutoTrains, Log, TEXT("traffic: STANDING: %d trains have stood %.0f s or more, not docked"), Count, StandingLogSeconds);
+	}
+}
+
+FString AATTrafficSubsystem::DescribeStanding(const FATTrafficTrain& State) const
+{
+	const AFGTrain* Train = State.Train.Get();
+	if (!Train)
+	{
+		return TEXT("gone");
+	}
+	const AFGRailroadTimeTable* TimeTable = Train->GetTimeTable();
+	const int32 Stops = TimeTable ? TimeTable->GetNumStops() : 0;
+	FString Next = TEXT("none");
+	if (TimeTable && Stops > 0)
+	{
+		TArray<FTimeTableStop> All;
+		TimeTable->GetStops(All);
+		const int32 Current = TimeTable->GetCurrentStop();
+		if (All.IsValidIndex(Current) && All[Current].Station)
+		{
+			Next = All[Current].Station->GetStationName().ToString();
+		}
+	}
+	const FTrainAtcData& Atc = Train->mAtcData;
+	const int32 PathTracks = Atc.Path.IsValid() ? Atc.Path->PathPoints.Num() : 0;
+	const TCHAR* Plan = State.bHeldInPlace ? TEXT("none, held in place") : !State.bHasPlan ? TEXT("none") : State.PlanFailedSince >= 0.0 ? TEXT("fails") : TEXT("reaches its goal");
+	return FString::Printf(TEXT("self-driving %s, %s, game error %s, timetable %d stops (next %s), game path %d tracks, route %d tracks, plan %s%s%s%s%s"),
+		Train->IsSelfDrivingEnabled() ? TEXT("on") : TEXT("off"), State.bManaged ? TEXT("driven by Auto Trains") : TEXT("not driven by Auto Trains"),
+		*StaticEnum<ESelfDrivingLocomotiveError>()->GetNameStringByValue(static_cast<int64>(Train->GetSelfDrivingError())), Stops, *Next, PathTracks, State.Route.Num(), Plan,
+		State.HeldInPlaceBy.IsValid() ? *FString::Printf(TEXT("; held by %s"), *TrainName(State.HeldInPlaceBy.Get())) : TEXT(""),
+		State.BlockedReason.IsEmpty() ? TEXT("") : TEXT("; "), *State.BlockedReason, State.GhostUntil >= 0.0 ? TEXT("; passing through") : TEXT(""));
 }
 
 AATTrafficSubsystem::FRouteSpeed AATTrafficSubsystem::GetRouteSpeed(const FATTrafficTrain& State) const

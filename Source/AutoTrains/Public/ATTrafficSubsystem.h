@@ -359,6 +359,12 @@ public:
 	double mUnjamUntil = -1.0;
 	void UpdateUnjam(double Now);
 
+	// One line on a train that stands: how it is driven, the game's self-driving error, docked, timetable and next stop,
+	// the game's path, its route and plan, what holds it and what it waits for.
+	FString DescribeStanding(const FATTrafficTrain& State) const;
+	// When the STANDING lines were last written (world seconds).
+	double mStandingLogAt = 0.0;
+
 	// /at unjam: for Seconds every train phases through every other, and every self-driving train held up in that time
 	// (waiting for a train, held where it stands, or with a plan that finds no way) passes through what is in its way until
 	// the window ends; moving trains drive by their plans as ever. Returns the chat line.
@@ -750,7 +756,7 @@ private:
 
 	bool CanEnter(FATTrafficTrain& Self, const FResourceKey& Key, int32 Index, double Enter, bool bHeldBefore, bool bCommitted,
 		const UFGRailroadTrackConnectionComponent* Via, const UFGRailroadTrackConnectionComponent* Exit, double Now, const FATTrafficTrain*& OutBlocker,
-		FString& OutWhy) const;
+		FString& OutWhy, bool bOrder = true) const;
 	// Returns true if Other has a vehicle on the switch's fouling zone or crossing zone Key on a track that isn't on
 	// Self's route or under Self.
 	bool HasVehicleOffRoute(const FATTrafficTrain& Other, const FATTrafficTrain& Self, const FResourceKey& Key) const;

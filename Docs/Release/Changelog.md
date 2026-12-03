@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.0
+
+- **Trains reserve only the stretch just ahead of them.** Until now each train booked its whole trip to its next
+  station, often kilometres it would only reach minutes later, and every other train had to plan around all of it.
+  On a busy network that left no room between bookings, and trains ended up waiting for each other's far-off
+  bookings in circles. Now a train books only up to the next place where it can stand without blocking a junction or
+  a train coming the other way on single track, as a path signal does, and plans the rest of its trip as it goes.
+  This is how OpenTTD's path signals and Factorio's chain signals keep big networks moving. Trains still plan their
+  timing ahead, slowing down to reach a junction just as it clears.
+
 ## 1.19.0
 
 - **`/at unjam` now works for a set time.** For a minute (or `/at unjam <seconds>`, 10 to 600) every train passes

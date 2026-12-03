@@ -190,6 +190,9 @@ struct FATSippTrain
 	// Its last plan failed, so it books nothing ahead of itself: its way on along Route is kept free of standing trains
 	// (FATSippCycle::NoStand).
 	bool bNoPlan = false;
+	// What its plan books for the other trains: what its front enters up to here, past which its route is a plan, not a
+	// promise (Docs/Debugging.md, "2.0.0"); locked, held and committed passes always. [cm from the front now]
+	float Horizon = MAX_flt;
 	// Route search: whether to look for a faster route beyond route step Commit, and the gain a new one needs. [s] [%]
 	bool bSearch = false;
 	int32 Commit = 0;

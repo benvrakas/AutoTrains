@@ -1943,7 +1943,9 @@ void ATSipp::Run(FATSippCycle& Cycle)
 		}
 		for (const FATSippPass& Pass : Result.Passes)
 		{
-			if (IsNever(Pass.Enter))
+			// Booked up to the train's horizon: past it the plan is the train's own guide, which the others don't plan
+			// around (it is planned again every cycle).
+			if (IsNever(Pass.Enter) || (Pass.EnterAt > Train.Horizon && !Pass.bLocked && !Pass.bHeld && !Pass.bCommitted))
 			{
 				continue;
 			}

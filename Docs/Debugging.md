@@ -1188,6 +1188,28 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 2.0.0: bookings are short-range reservations
+
+Since 1.7 the planner grew one rule per jam (1.8 to 1.19): standing places, junction groups, held trains, priority
+moves. 1.2 and 1.3 ran the same planner with about 39 trains, at most 16 of them moving at once; with 68 trains
+moving all the time, every train booking its whole route to its goal (often kilometres it reaches only minutes
+later) left no room between bookings, and trains planned one at a time in a fixed order blocked each other through
+those far bookings (booking rings: "its plan has no slot there yet; that train neither stands on nor holds the
+place").
+
+What proven systems do instead (OpenTTD path-based signals, Factorio chain signals, the Flatland railway challenge,
+rolling-horizon MAPF such as RHCR): a train reserves only up to its next safe waiting place and replans as it goes.
+Now a plan books for the other trains only what its front enters up to the train's horizon
+(`FATSippTrain::Horizon`, `GetBookingHorizon`): the first track end at least its stopping distance from its cruise
+speed, its length and `LookaheadMetres` ahead where its whole body stands clear of every switch and crossing zone and
+on no track that another train's route, or a docked train's next leg, runs the other way (`mRouteExits`, a direction
+lock for single track). Locked, held and committed passes are always booked. Past the horizon its route is planned as
+before, but only as its own guide: it is planned again every cycle, and nobody plans around it. Without such a place
+on its route (a dead-end station's spur, used both ways) it books its whole route, as before.
+
+SIPP still times the moves within the horizon (slowing to meet a junction as it clears), the junction groups
+(1.17.0) and held trains (1.18.0) keep the grants and the planner in step, and the safeguard and `/at unjam` stay.
+
 ## 1.19.0: /at unjam is a time window
 
 The user (2026-12-03): unjam should let trains pass for a time, not a distance, with a bias to keep them spread out.

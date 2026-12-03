@@ -733,6 +733,16 @@ private:
 	// The train with a vehicle nearest ahead of the front on this train's path within Until [cm], nullptr if none.
 	const FATTrafficTrain* FindVehicleWithin(const FATTrafficTrain& State, float Until) const;
 
+	// How far ahead a plan of this train books for the others (FATSippTrain::Horizon): to the first place at least its
+	// stopping distance from its cruise, its length and the look-ahead ahead where its front stops at a track end with
+	// its whole body clear of every switch and crossing zone and on no track another train's route (mRouteExits) runs the
+	// other way. MAX_flt if its route has none. [cm from the front]
+	float GetBookingHorizon(const FATTrafficTrain& State) const;
+
+	// Per track, the connections the routes of all trains (and docked trains' next legs) leave it through, as the last
+	// planning cycle began: which way trains are headed on it.
+	TMap<const AFGBuildableRailroadTrack*, TArray<const UFGRailroadTrackConnectionComponent*>> mRouteExits;
+
 	// What holds a standing self-driving train where it is, whatever any plan says: a vehicle of another train on its way
 	// on up to where it would stand clear of the junction it waits at, or close ahead of it on plain track. nullptr if
 	// nothing does.

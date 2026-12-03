@@ -767,6 +767,71 @@ const FATTrafficTrain* AATTrafficSubsystem::FindVehicleWithin(const FATTrafficTr
 	return Nearest;
 }
 
+float AATTrafficSubsystem::GetBookingHorizon(const FATTrafficTrain& State) const
+{
+	const float Least = GetStoppingDistance(State, FMath::Max(State.Speed, GetRouteSpeed(State).Cruise)) + State.Length + mSettings.LookaheadMetres * 100.f;
+	// Another train's route runs the other way on the track of Step.
+	auto IsAgainst = [this](const FATRouteStep& Step)
+	{
+		const TArray<const UFGRailroadTrackConnectionComponent*>* Exits = mRouteExits.Find(Step.Track);
+		return Exits && Exits->ContainsByPredicate([&Step](const UFGRailroadTrackConnectionComponent* Exit) { return Exit != Step.Exit; });
+	};
+	for (int32 End = 0; End < State.Route.Num(); ++End)
+	{
+		const FATRouteStep& Last = State.Route[End];
+		const float Finish = Last.EndDistance - State.FrontAhead;
+		const float At = Finish - GetStopMargin(Last.Exit);
+		if (At < Least)
+		{
+			continue;
+		}
+		const float Rear = At - State.Length;
+		bool bSafe = true;
+		// A switch just past the track end whose zone reaches back under the body.
+		const int32 Ahead = GetJoint(Last.Exit);
+		if (Ahead != INDEX_NONE && Finish - GetJointFoulDistance(Ahead) < At)
+		{
+			bSafe = false;
+		}
+		for (int32 Step = End; Step >= 0 && bSafe; --Step)
+		{
+			const FATRouteStep& Each = State.Route[Step];
+			const float Begin = Each.EndDistance - Each.Track->GetLength() - State.FrontAhead;
+			if (Each.EndDistance - State.FrontAhead <= Rear)
+			{
+				break;
+			}
+			if (IsAgainst(Each))
+			{
+				bSafe = false;
+				break;
+			}
+			const int32 Joint = Step > 0 ? GetJoint(State.Route[Step - 1].Exit) : INDEX_NONE;
+			if (Joint != INDEX_NONE && Begin - GetJointFoulDistance(Joint) < At && Begin + GetJointFoulDistance(Joint) > Rear)
+			{
+				bSafe = false;
+				break;
+			}
+			for (const FATZone& Zone : GetZones(Each.Track))
+			{
+				float From = 0.f;
+				float To = 0.f;
+				GetZoneAlong(Zone, Each.Track, Each.Exit, From, To);
+				if (Begin + From < At && Begin + To > Rear)
+				{
+					bSafe = false;
+					break;
+				}
+			}
+		}
+		if (bSafe)
+		{
+			return At;
+		}
+	}
+	return MAX_flt;
+}
+
 const FATTrafficTrain* AATTrafficSubsystem::FindPhysicalHold(const FATTrafficTrain& State) const
 {
 	if (!State.bManaged || State.Speed >= StandingSpeed || State.Route.Num() == 0 || State.GhostUntil >= 0.0)
@@ -1300,6 +1365,7 @@ void AATTrafficSubsystem::FillSippTrain(const FATTrafficTrain& State, const FATS
 		}
 	}
 	Out.Speed = State.Speed;
+	Out.Horizon = GetBookingHorizon(State);
 	Out.FrontZ = State.FrontZ;
 	Out.RearZ = State.RearZ;
 	Out.FrontZAt = State.FrontZAt;
@@ -1525,6 +1591,20 @@ void AATTrafficSubsystem::StartPlanCycle(double Now, float DeltaSeconds, bool bW
 		const int32* Node = Connection ? Graph.ConnectionIndex.Find(Connection) : nullptr;
 		return Node ? *Node : INDEX_NONE;
 	};
+	// Which way trains are headed on each track (their routes, and docked trains' next legs), for the booking horizon.
+	mRouteExits.Reset();
+	for (const FTurn& Turn : Turns)
+	{
+		auto AddRoute = [this](const TArray<FATRouteStep>& Route)
+		{
+			for (const FATRouteStep& Step : Route)
+			{
+				mRouteExits.FindOrAdd(Step.Track).AddUnique(Step.Exit);
+			}
+		};
+		AddRoute(Turn.State->Route);
+		AddRoute(Turn.State->PredictedRoute);
+	}
 	// One source of truth (Docs/Debugging.md, "1.18.0"): a self-driving train something physically holds where it stands is
 	// booked as standing there for good, like a train nobody drives, so no plan counts on it moving as its plan said. All
 	// are known before any turn is filled, as the trains behind one read it (GetStandRoom).

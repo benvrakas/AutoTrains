@@ -1,9 +1,9 @@
 ## Auto Trains
 
 No more signals. Auto Trains takes over the traffic of every self-driving train. Each train plans its trip through
-the whole network ahead of time, booking every track and switch it will use for the moments it will be there, and
-speeds up, slows down, waits or takes another route so that no two trains ever need the same piece of track at the
-same time. Build junctions, roundabouts, crossings and single track however you like, and let the trains sort it out.
+the whole network, and books the stretch just ahead of it, up to the next place where it can stand without blocking
+a junction or a train coming the other way, for the moments it will be there, as a path signal would. It speeds up,
+slows down, waits or takes another route so that no two trains ever need the same piece of track at the same time. Build junctions, roundabouts, crossings and single track however you like, and let the trains sort it out.
 
 **Goes well with:** [SmartTrains](https://ficsit.app/mod/SmartTrains), which sends trains where items are needed
 without fixed timetables, and [Freight Car Control](https://ficsit.app/mod/FreightCarControl), which sets each car

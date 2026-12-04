@@ -1188,6 +1188,17 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 2.1.2: STOP BACK only when not ready to dock; the cause was SmartTrains
+
+The cause of 2.1.1's trains standing past their dock point was SmartTrains (fixed in its 0.58.2): a loop given seconds
+after a train left its consumer, still holding some of that cargo, started at that consumer ("its consumer comes
+first"), and a delivery of leftovers could go to the consumer it had just left. In the IB log of 2026-12-03 23:38 UTC:
+"left Desert Canyon AI Limiter In 1 after 27 s", 4 s later "WRITE ... [Desert Canyon AI Limiter In 1, ...]". The
+2.1.1 search missed those WRITE lines.
+
+STOP BACK also fired on every two-stop train docking normally: at dock start the game moves the current stop on, to the
+station it left last. It now needs `TDS_None` (not ready to dock).
+
 ## 2.1.1: trains standing past their dock point; STOP BACK and PAST ITS DOCK lines
 
 IB server, 2026-12-03 (AT 2.1.0): 7 trains stood for hours inside a station, not docked, plan "reaches its goal",

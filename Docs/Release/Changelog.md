@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.2 (beta)
+
+- **Log:** the STOP BACK warning no longer fires when a train with two stops docks (its next stop is then the
+  station it left, as it should be). The cause of trains standing past a station they had left was in Smart Trains
+  (fixed in 0.58.2).
+
 ## 2.1.1
 
 - **Log:** a train whose next stop turns back to the station it just left, and a train standing past the point

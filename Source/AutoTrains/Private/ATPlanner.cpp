@@ -409,7 +409,9 @@ void AATTrafficSubsystem::TrackNextStop(FATTrafficTrain& State, AFGTrain* Train,
 	AFGBuildableRailroadStation* Next = Stops.IsValidIndex(Current) && Stops[Current].Station ? Stops[Current].Station->GetStation() : nullptr;
 	if (Current != State.SeenStop || Next != State.SeenStopStation.Get())
 	{
-		const bool bBack = !Train->IsDocked() && Next && Next == State.LeftStation.Get() && State.LeftAt >= 0.0 && Now - State.LeftAt < 300.0;
+		// Ready to dock, the stop moves on as the train docks (a two-stop timetable's next is the station it left): not this.
+		const bool bBack = !Train->IsDocked() && Train->GetDockingState() == ETrainDockingState::TDS_None && Next && Next == State.LeftStation.Get()
+			&& State.LeftAt >= 0.0 && Now - State.LeftAt < 300.0;
 		if (bBack)
 		{
 			UE_LOG(LogAutoTrains, Warning, TEXT("traffic: STOP BACK: %s's next stop changed from %s (stop %d) back to %s (stop %d of %d), the station it left %.1f s ago; %.0f km/h, docking state %d, self-driving %s"),

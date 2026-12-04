@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.1
+
+- **Log:** a train whose next stop turns back to the station it just left, and a train standing past the point
+  where it can dock, are now reported ("STOP BACK", "PAST ITS DOCK"). Such trains stood inside stations for hours;
+  these lines are to find out what changes their stop.
+- **Log:** a train passing a train that stands idle in its way is no longer also reported as a deadlock.
+
 ## 2.1.0
 
 - **Fixed: two trains entering a roundabout or busy junction from different sides could wait on each other for

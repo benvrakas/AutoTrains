@@ -1440,7 +1440,7 @@ float AATTrafficSubsystem::GetGapToVehicles(const AFGTrain* Train, const FATTraf
 	return -1.f;
 }
 
-void AATTrafficSubsystem::GhostThrough(const TArray<const FATTrafficTrain*>& Chain, double Seconds)
+void AATTrafficSubsystem::GhostThrough(const TArray<const FATTrafficTrain*>& Chain, double Seconds, bool bReport)
 {
 	const double Now = GetWorld()->GetTimeSeconds();
 	if (Chain.ContainsByPredicate([](const FATTrafficTrain* Member) { return Member->GhostUntil >= 0.0; }))
@@ -1466,6 +1466,11 @@ void AATTrafficSubsystem::GhostThrough(const TArray<const FATTrafficTrain*>& Cha
 	Stuck->GhostUntil = Now + GhostMaxSeconds;
 	Stuck->GhostLeft = Stuck->Length + GhostExtraDistance;
 	GGhosting = true;
+	++mPassThroughs;
+	if (!bReport)
+	{
+		return;
+	}
 	TArray<FString> Lines;
 	for (const FATTrafficTrain* Member : Chain)
 	{
@@ -1477,7 +1482,6 @@ void AATTrafficSubsystem::GhostThrough(const TArray<const FATTrafficTrain*>& Cha
 		Chain.Num(), Seconds, *FString::Join(Lines, TEXT("\n  ")));
 	UE_LOG(LogAutoTrains, Warning, TEXT("traffic: DEADLOCK PASSED THROUGH: %s"), *Fault);
 	WriteFault(Fault);
-	++mPassThroughs;
 }
 
 FString AATTrafficSubsystem::UnjamAll(float Seconds)
@@ -1706,7 +1710,7 @@ void AATTrafficSubsystem::LogDeadlocks()
 				*TrainName(Root->Train.Get()), *TrainName(By->Train.Get()), Now - Seen->First, *DescribeStanding(*By));
 			TArray<const FATTrafficTrain*> Chain;
 			Chain.Add(Root);
-			GhostThrough(Chain, Now - Seen->First);
+			GhostThrough(Chain, Now - Seen->First, false);
 		}
 		if (!bNew)
 		{

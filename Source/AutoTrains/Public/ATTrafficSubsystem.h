@@ -284,6 +284,14 @@ struct FATTrafficTrain
 	bool bSeenUndocked = false;
 	double DockedAt = -1.0;
 	TWeakObjectPtr<AFGBuildableRailroadStation> DockStation;
+	// The station it last left and when (world seconds), its timetable's current stop at the last update (index and
+	// station), and since when it has stood past its dock point (-1 not), for the STOP BACK and PAST ITS DOCK lines.
+	TWeakObjectPtr<AFGBuildableRailroadStation> LeftStation;
+	double LeftAt = -1.0;
+	int32 SeenStop = -1;
+	TWeakObjectPtr<AFGBuildableRailroadStation> SeenStopStation;
+	double PastDockSince = -1.0;
+	bool bPastDockLogged = false;
 	// The current dock's rules, and whether its freight platforms move cargo: 1 one has, 0 all finished without, -1 not
 	// known yet.
 	FTrainDockingRuleSet DockRules;
@@ -473,7 +481,12 @@ private:
 	void RefreshClaimedJoints(FATTrafficTrain& State) const;
 	void LogDeadlocks();
 	// Lets one train of a deadlock that lasted Seconds pass through the others, and reports it as a fault.
-	void GhostThrough(const TArray<const FATTrafficTrain*>& Chain, double Seconds);
+	// bReport: log and write it as a deadlock (a ring); false when the caller has logged its own line (a train held by
+	// one that won't move).
+	// The timetable's current stop: STOP BACK when it turns to the station the train just left, PAST ITS DOCK when it
+	// stands past its dock point.
+	void TrackNextStop(FATTrafficTrain& State, AFGTrain* Train, double Now);
+	void GhostThrough(const TArray<const FATTrafficTrain*>& Chain, double Seconds, bool bReport = true);
 	// Whether the train it waits for stands on or holds the place it waits at (true if either is unknown).
 	bool IsWayTaken(const FATTrafficTrain& State) const;
 	// Logs what a long-waiting train waits for: its booking and every booking at that resource, with their trains.

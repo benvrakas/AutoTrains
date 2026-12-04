@@ -394,6 +394,61 @@ const FTrainDockingRuleSet* AATTrafficSubsystem::GetStopRules(const AFGTrain* Tr
 	return &Storage;
 }
 
+void AATTrafficSubsystem::TrackNextStop(FATTrafficTrain& State, AFGTrain* Train, double Now)
+{
+	// Trains have been seen standing a few metres past the dock point of the station they had just left, with that
+	// station their next stop again: the game docks only within DOCK_DISTANCE of the stop point and never backs a train
+	// up, so they stood for good (IB server 2026-12-03, Docs/Debugging.md "2.1.1"). These lines name who moved the stop.
+	const AFGRailroadTimeTable* TimeTable = Train->GetTimeTable();
+	const int32 Current = TimeTable && TimeTable->GetNumStops() > 0 ? TimeTable->GetCurrentStop() : -1;
+	TArray<FTimeTableStop> Stops;
+	if (TimeTable)
+	{
+		TimeTable->GetStops(Stops);
+	}
+	AFGBuildableRailroadStation* Next = Stops.IsValidIndex(Current) && Stops[Current].Station ? Stops[Current].Station->GetStation() : nullptr;
+	if (Current != State.SeenStop || Next != State.SeenStopStation.Get())
+	{
+		const bool bBack = !Train->IsDocked() && Next && Next == State.LeftStation.Get() && State.LeftAt >= 0.0 && Now - State.LeftAt < 300.0;
+		if (bBack)
+		{
+			UE_LOG(LogAutoTrains, Warning, TEXT("traffic: STOP BACK: %s's next stop changed from %s (stop %d) back to %s (stop %d of %d), the station it left %.1f s ago; %.0f km/h, docking state %d, self-driving %s"),
+				*NameOf(Train), *StationName(State.SeenStopStation.Get()), State.SeenStop + 1, *StationName(Next), Current + 1, Stops.Num(), Now - State.LeftAt,
+				State.Speed * 0.036f, static_cast<int32>(Train->GetDockingState()), Train->IsSelfDrivingEnabled() ? TEXT("on") : TEXT("off"));
+		}
+		else if (State.SeenStop >= 0)
+		{
+			UE_LOG(LogAutoTrains, Verbose, TEXT("traffic: %s's next stop: %s (stop %d) -> %s (stop %d of %d)%s"), *NameOf(Train), *StationName(State.SeenStopStation.Get()),
+				State.SeenStop + 1, *StationName(Next), Current + 1, Stops.Num(), Train->IsDocked() ? TEXT(", docked") : TEXT(""));
+		}
+		State.SeenStop = Current;
+		State.SeenStopStation = Next;
+	}
+	// Standing past its dock point: the game's restrictive point is the dock, nearer than the stop point less the
+	// docking window, and it isn't ready to dock.
+	const FTrainAtcData& Atc = Train->mAtcData;
+	const bool bPast = Train->IsSelfDrivingEnabled() && Train->GetDockingState() == ETrainDockingState::TDS_None && State.Speed < 100.f
+		&& Atc.NextRestrictiveSignalAspect == ERailroadSignalAspect::RSA_Dock
+		&& Atc.NextRestrictiveSignalDistance < TrainConstants::DOCK_STOP_OFFSET - TrainConstants::DOCK_DISTANCE;
+	if (!bPast)
+	{
+		State.PastDockSince = -1.0;
+		State.bPastDockLogged = false;
+		return;
+	}
+	if (State.PastDockSince < 0.0)
+	{
+		State.PastDockSince = Now;
+	}
+	else if (Now - State.PastDockSince >= 30.0 && !State.bPastDockLogged)
+	{
+		State.bPastDockLogged = true;
+		UE_LOG(LogAutoTrains, Warning, TEXT("traffic: PAST ITS DOCK: %s has stood 30 s %.1f m past its stop point at %s (stop %d of %d; it docks within %.1f m of the stop point); it left %s %.0f s ago"),
+			*NameOf(Train), (TrainConstants::DOCK_STOP_OFFSET - Atc.NextRestrictiveSignalDistance) / 100.f, *StationName(Next), Current + 1, Stops.Num(),
+			TrainConstants::DOCK_DISTANCE / 100.f, *StationName(State.LeftStation.Get()), State.LeftAt >= 0.0 ? Now - State.LeftAt : -1.0);
+	}
+}
+
 void AATTrafficSubsystem::TrackDocking(FATTrafficTrain& State, AFGTrain* Train, double Now)
 {
 	const bool bDocked = Train->IsDocked();
@@ -435,7 +490,10 @@ void AATTrafficSubsystem::TrackDocking(FATTrafficTrain& State, AFGTrain* Train, 
 		State.PredictedRoute.Reset();
 		State.PredictedStation = nullptr;
 		State.LegStart = -1.0;
+		State.LeftStation = Station;
+		State.LeftAt = Now;
 	}
+	TrackNextStop(State, Train, Now);
 	// While docked: the stop's rules, and whether the freight platforms move cargo.
 	AFGBuildableRailroadStation* Docked = bDocked ? State.DockStation.Get() : nullptr;
 	if (Docked)

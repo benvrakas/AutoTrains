@@ -1188,6 +1188,26 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 2.1.1: trains standing past their dock point; STOP BACK and PAST ITS DOCK lines
+
+IB server, 2026-12-03 (AT 2.1.0): 7 trains stood for hours inside a station, not docked, plan "reaches its goal",
+nothing in their way. Telemetry: each stood 2 to 6 m past the stop point (the game's restrictive point a Dock 2 to 6 m
+ahead, where docking trains stop at 8.0 m, `DOCK_STOP_OFFSET`), game target speed 0, brakes on. The game sets ready to
+dock only within `DOCK_DISTANCE` of the stop point, `AFGTrain::Dock` needs ready to dock, and nothing backs a train up,
+so such a train stands for good. The three caught in telemetry got there the same way: docked normally, undocked,
+started off towards the next stop and, 3.5 to 4.5 s later at 10 to 13 km/h, the timetable's next stop was the station
+they had just left again (2 stops, 1 stop and 4 stops). No mod logged a timetable write then (SmartTrains WRITE, Freight
+Car Control rules); one of them happened before SmartTrains had started after a load. The cause is not known yet.
+
+`TrackNextStop` watches each train's current stop: "traffic: STOP BACK" (Warning) when it turns to the station the
+train left less than 5 minutes ago while not docked, with the old and new stop, seconds since leaving, speed, docking
+state; every other change of the next stop is a Verbose line. "traffic: PAST ITS DOCK" (Warning, once per standstill)
+when a self-driving train has stood 30 s with its dock nearer than the stop point less the docking window.
+
+The deadlock safeguard's pass-through for a train held by one that won't move (2.1.0) logged its own line and then also
+"DEADLOCK PASSED THROUGH ... deadlock of 1 trains (a bug to report)"; `GhostThrough(..., bReport = false)` leaves the
+second out.
+
 ## 2.1.0: booking order only at a junction group's entry; idle trains in the way
 
 IB server, 2026-12-03 (AT 2.0.0, ST 0.57.0): 27 trains stood the whole day. Two causes.

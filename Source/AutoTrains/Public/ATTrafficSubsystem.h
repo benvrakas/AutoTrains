@@ -286,7 +286,7 @@ struct FATTrafficTrain
 	TWeakObjectPtr<AFGBuildableRailroadStation> DockStation;
 	// The station it last left and when (world seconds), its timetable's current stop at the last update (index and
 	// station), and since when it has stood past its dock point (-1 not), for the STOP BACK and PAST ITS DOCK lines.
-	TWeakObjectPtr<AFGBuildableRailroadStation> LeftStation;
+	TWeakObjectPtr<const AFGBuildableRailroadStation> LeftStation;
 	double LeftAt = -1.0;
 	int32 SeenStop = -1;
 	TWeakObjectPtr<AFGBuildableRailroadStation> SeenStopStation;

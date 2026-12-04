@@ -220,10 +220,13 @@ struct FATSippResult
 	// BlockedBy's booking on BlockedAt (INDEX_NONE if unknown).
 	bool bFailed = false;
 	int32 StandStep = -1;
-	// Where a failed plan stands: 1 where it is (it may stand there: CanStandAt), 2 its furthest stop where it may stand,
-	// 5 where it is, clear of every switch and crossing but on another train's way (no stop it may stand at in reach),
-	// 3 its furthest stop, 4 its furthest state; 0 for a plan that reaches its goal.
+	// Where a failed plan stands: 1 where it is (it may stand there: CanStandAt, and off every route of a train that doesn't
+	// go where it goes), 2 its furthest stop so, 6 where it is or its furthest stop where CanStandAt lets it but on such a
+	// route (StandOnRouteOf's; none off them in reach), 5 where it is, clear of every switch and crossing but on another
+	// train's way (no stop it may stand at in reach), 3 its furthest stop, 4 its furthest state; 0 for a plan that
+	// reaches its goal.
 	int32 StandKind = 0;
+	int32 StandOnRouteOf = INDEX_NONE;
 	int32 BlockedBy = INDEX_NONE;
 	int32 BlockedAt = INDEX_NONE;
 	// Whether BlockedBy's booking counted only because that train plans first.
@@ -276,6 +279,9 @@ struct FATSippCycle
 	// Per resource, the slots without a plan (bNoPlan) whose way on passes it: no other train comes to a stand there.
 	// Filled by Run.
 	TMap<int32, TArray<int32>> NoStand;
+	// Per track, the slots whose route runs over it, from their front on: where a train that stands for good may not stand
+	// unless they go where it goes. Filled by Run.
+	TMap<int32, TArray<int32>> RouteOn;
 	TArray<FATSippResult> Results;
 	// The order the turns were planned in, and the (train, train it goes before from the next cycle on) move.
 	TArray<int32> Order;

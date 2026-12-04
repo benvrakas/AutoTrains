@@ -810,6 +810,9 @@ private:
 	int32 mPlanTooClose = 0;
 	// Failed plans that left the train standing on another train's way, with no stop in nobody's way in reach.
 	int32 mPlanStoodInWay = 0;
+	// Failed plans that left the train standing on the route of a train that goes elsewhere, with no stop off such routes in
+	// reach (Docs/Debugging.md, "2.2.0").
+	int32 mPlanStoodOnRoute = 0;
 	int32 mPlanCommitted = 0;
 	int32 mPlanReroutes = 0;
 	int32 mPlanPredictions = 0;

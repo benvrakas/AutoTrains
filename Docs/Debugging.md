@@ -1188,6 +1188,39 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 2.2.0: a train that stands for good stands off the routes of trains going elsewhere
+
+IB server, 2026-12-04 04:21:51 UTC (AT 2.1.1, ST 0.58.1): a ring of 7 trains at the Swamp aluminium stations,
+reconstructed from the save (track graph, switches, stations and train positions; telemetry for the time of the ring).
+The two stations sit beside a double-track line. Swamp Aluminum Ingot Out 1 is entered from the northbound track and
+its exit loops onto the southbound track; Swamp Aluminum Casing Out 1 is entered from the southbound track and its
+exit joins the northbound track. Neither has room to wait off the main line (55 m approach, 80 m trains).
+
+- The Copper Ingot, Aluminum Ingot train stood in Aluminum Ingot Out 1, its way out behind the Steel Pipe train on
+  the southbound track.
+- The Steel Pipe train, passing through, stood behind the Aluminum Casing, Rubber train.
+- That train waited on the southbound track to enter Aluminum Casing Out 1, where the Nitrogen Gas, Aluminum Casing
+  train stood, whose way out ran behind the Copper Ingot, Caterium Ingot, Plastic train on the northbound track.
+- That train, also passing through, stood behind two trains waiting on the northbound track for Aluminum Ingot Out 1.
+
+Each station's queue stood on the other station's way out, and two through trains were caught in them.
+
+How the queue got there: "no way on past <station track> for <train in the station>; it stands at its furthest stop
+in nobody's way". A failed plan stands the train at its furthest stop where `CanStandAt` lets it, and `CanStandAt`
+leaves out trains behind it the same way (1.16.0): they would only follow it. That holds for a train that goes where
+it goes. A through train behind it, whose route leaves its route before the station, is held up for nothing it needs.
+
+Now (`FPlanner::Plan`, `OnRouteOf`, `FATSippCycle::RouteOn`): a train that stands for good first takes a stop where
+`CanStandAt` lets it and where no other train's route runs, except trains whose route passes its goal (they go where
+it goes, so what holds it up holds them up too) and trains ahead of it on its route. Routes count from each train's
+front, however far off. Such a train stops before it joins the shared line instead of in the queue on it. With no such
+stop in reach (it is on the shared line already), it stands as before, at its furthest stop in nobody's way. That is
+StandKind 6: logged "... but on the route of a train that goes elsewhere (<train>)" and counted in the minute summary
+as "on the route of a train going elsewhere". Waits in a plan that reaches its goal are not changed; they are timed and
+the trains behind plan around them.
+
+Watch: the new count in the minute summary, and DEADLOCK rings at stations beside main lines.
+
 ## 2.1.2: STOP BACK only when not ready to dock; the cause was SmartTrains
 
 The cause of 2.1.1's trains standing past their dock point was SmartTrains (fixed in its 0.58.2): a loop given seconds

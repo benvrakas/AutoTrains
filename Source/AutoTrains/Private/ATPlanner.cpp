@@ -2091,6 +2091,7 @@ void AATTrafficSubsystem::ApplyPlan(FATTrafficTrain& State, const FATSippCycle& 
 			: FString::Printf(TEXT("no way to its goal: %s"), *Why);
 	}
 	mPlanStoodInWay += Result.bFailed && Result.StandKind == 5 ? 1 : 0;
+	mPlanStoodOnRoute += Result.bFailed && Result.StandKind == 6 ? 1 : 0;
 	const bool bNoStopInReach = Result.bFailed && !Cycle.Trains[Slot].bStanding && Result.StandStep < 0 && Result.RejectedMotion > 0 && !Result.bOutOfRoom;
 	if (bNoStopInReach)
 	{
@@ -2155,9 +2156,11 @@ void AATTrafficSubsystem::ApplyPlan(FATTrafficTrain& State, const FATSippCycle& 
 		{
 			++mPlanFailures;
 			static const TCHAR* const Stands[] = { TEXT("at its goal"), TEXT("where it is"), TEXT("at its furthest stop in nobody's way"),
-				TEXT("at its furthest stop"), TEXT("as far as it gets"), TEXT("where it is, on another train's way (no stop in nobody's way in reach)") };
-			UE_LOG(LogAutoTrains, Verbose, TEXT("planner: %s: %s; it stands %s until that train has passed (%d states; left out: %d moves out of its reach, %d tail windows missed, %d stays at the goal that don't fit, %d moves it would stall on a climb, %d waits across a junction)"),
-				*NameOf(Train), *Failure, Stands[FMath::Clamp(Result.StandKind, 0, 5)], Result.States, Result.RejectedMotion, Result.RejectedTail, Result.RejectedStay, Result.RejectedClimb, Result.RejectedJunction);
+				TEXT("at its furthest stop"), TEXT("as far as it gets"), TEXT("where it is, on another train's way (no stop in nobody's way in reach)"),
+				TEXT("at its furthest stop in nobody's way but on the route of a train that goes elsewhere (none off such routes in reach)") };
+			const FString OnRoute = Result.StandOnRouteOf != INDEX_NONE ? FString::Printf(TEXT(" (%s)"), *NameOf(TrainOf(Result.StandOnRouteOf))) : FString();
+			UE_LOG(LogAutoTrains, Verbose, TEXT("planner: %s: %s; it stands %s%s until that train has passed (%d states; left out: %d moves out of its reach, %d tail windows missed, %d stays at the goal that don't fit, %d moves it would stall on a climb, %d waits across a junction)"),
+				*NameOf(Train), *Failure, Stands[FMath::Clamp(Result.StandKind, 0, 6)], *OnRoute, Result.States, Result.RejectedMotion, Result.RejectedTail, Result.RejectedStay, Result.RejectedClimb, Result.RejectedJunction);
 		}
 		State.PlanFailure = Failure;
 	}
@@ -2479,11 +2482,11 @@ void AATTrafficSubsystem::UpdatePlannedTraffic(float DeltaSeconds)
 			HeldNow += Pair.Value.bHeldInPlace ? 1 : 0;
 		}
 		UE_LOG(LogAutoTrains, Log, TEXT("planner: %d trains held where they stand now"), HeldNow);
-		UE_LOG(LogAutoTrains, Log, TEXT("planner: last %.0f s: %d trains (%d driving), %d bookings now, %.2f ms per update; %d cycles, %.1f ms each on a worker, %d updates waited for one, %d trains moved up after a failed plan; %d plans, %d with a wait, %d failed, %d failed plans naming no train (%d out of room), %d too close to a new stop to stop, %d left standing on another train's way, %d committed conflicts, %d reroutes, %d departures predicted"),
+		UE_LOG(LogAutoTrains, Log, TEXT("planner: last %.0f s: %d trains (%d driving), %d bookings now, %.2f ms per update; %d cycles, %.1f ms each on a worker, %d updates waited for one, %d trains moved up after a failed plan; %d plans, %d with a wait, %d failed, %d failed plans naming no train (%d out of room), %d too close to a new stop to stop, %d left standing on another train's way, %d on the route of a train going elsewhere, %d committed conflicts, %d reroutes, %d departures predicted"),
 			PlanSummarySeconds, mStateOf.Num(), Driving.Num(), Bookings, mPlanUpdates > 0 ? mPlanSeconds * 1000.0 / mPlanUpdates : 0.0, mCycles,
-			mCycles > 0 ? mCycleMilliseconds / mCycles : 0.0, mCyclesLate, mPlanReorders, mPlans, mPlanWaits, mPlanFailures, mPlanUnnamed, mPlanOutOfRoom, mPlanTooClose, mPlanStoodInWay, mPlanCommitted,
+			mCycles > 0 ? mCycleMilliseconds / mCycles : 0.0, mCyclesLate, mPlanReorders, mPlans, mPlanWaits, mPlanFailures, mPlanUnnamed, mPlanOutOfRoom, mPlanTooClose, mPlanStoodInWay, mPlanStoodOnRoute, mPlanCommitted,
 			mPlanReroutes, mPlanPredictions);
-		mPlans = mPlanWaits = mPlanFailures = mPlanUnnamed = mPlanOutOfRoom = mPlanTooClose = mPlanStoodInWay = mPlanCommitted = mPlanReroutes = mPlanPredictions = mPlanUpdates = mCycles = mCyclesLate = mPlanReorders = 0;
+		mPlans = mPlanWaits = mPlanFailures = mPlanUnnamed = mPlanOutOfRoom = mPlanTooClose = mPlanStoodInWay = mPlanStoodOnRoute = mPlanCommitted = mPlanReroutes = mPlanPredictions = mPlanUpdates = mCycles = mCyclesLate = mPlanReorders = 0;
 		mCycleMilliseconds = 0.0;
 		mPlanSeconds = 0.0;
 		mPlanSummaryAt = Now + PlanSummarySeconds;

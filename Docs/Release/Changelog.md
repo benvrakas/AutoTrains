@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.0 (beta)
+
+- **Fixed: trains queuing for a busy station on a main line trapped the trains passing through.** A train that
+  can't get into its station now waits where no train going elsewhere has to pass, for example before it turns
+  onto the main line. Only when it is already on the main line does it wait there, as before. On the IB server two
+  stations' queues, each standing on the other station's way out, locked 7 trains in a ring.
+
 ## 2.1.2 (beta)
 
 - **Log:** the STOP BACK warning no longer fires when a train with two stops docks (its next stop is then the

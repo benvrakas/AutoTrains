@@ -1227,6 +1227,10 @@ directly or through others.
   junction under it, nobody booked there after it arrives) and `OnRouteOfAny` finds no chain member's route over its
   body.
   - Routes come from `RouteOn`, which counts from each train's front; for a docked train that is its next leg.
+  - The body's tracks come from `ForEachBodyTrack`. The search's first state enters no track, so the plain
+    `ForEachOpen` saw nothing under a train that stands where it is. That meant 2.2.0's `OnRouteOf(0)` always found
+    "here" free, including a platform another train was heading for. `ForEachBodyTrack` adds the front track and the
+    tail.
   - A chain member ahead of it on its route (`First`) doesn't count on its own front track, so same-way queues stay
     allowed. Its route further on does count.
   - Among those places it prefers the furthest one also off the route of every train going elsewhere (2.2.0's

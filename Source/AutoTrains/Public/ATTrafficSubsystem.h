@@ -274,6 +274,8 @@ struct FATTrafficTrain
 	// Since when its plans have failed without a break (below 0 while they don't), and when that was last reported.
 	double PlanFailedSince = -1.0;
 	double StuckPlanLoggedAt = -1000.0;
+	// Where its last plan stood it if that plan failed (FATSippResult::StandKind; 0 if it didn't fail).
+	int32 PlanStandKind = 0;
 	// Why the last plan failed and which train it is committed against, empty if neither; a summary for /at traffic.
 	FString PlanFailure;
 	FString PlanCommitted;

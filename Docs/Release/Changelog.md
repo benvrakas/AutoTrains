@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.0.0 (beta)
+
+- **New: one rule decides where a train that can't get on may wait, replacing several older rules.** A train
+  whose way is blocked now never waits where a train it is waiting for would have to pass. That is also true of a
+  train it waits for indirectly, through others. Before, such a train often stayed in the platform it had just left,
+  even when that platform was the next stop of the train blocking it. Neither could then move: on one server two
+  trains on the same loop each stood in the other's station for 20 minutes and held up 13 more. Most deadlocks on
+  that server began this way.
+- **Changed: a blocked train drives on as far as it safely can** and waits there, as a train would at a chain signal,
+  instead of staying where it stopped. It pulls out of a platform another train needs.
+- **Log:** when trains are deadlocked because the track gives them nowhere to step aside (for example two trains
+  facing each other on a single track with no passing place), the log now says "LAYOUT DEADLOCK" and names the
+  tracks each one stands on, so you know where a siding or passing loop would help.
+
 ## 2.2.0 (beta)
 
 - **Fixed: trains queuing for a busy station on a main line trapped the trains passing through.** A train that

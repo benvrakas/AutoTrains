@@ -49,8 +49,8 @@ namespace
 	constexpr int32 RouteSearchShare = 4;
 	// A move shorter than this is none, and a train slower than this at a track end stops there instead. [cm] [cm/s]
 	constexpr float MinMove = 1.f;
-	// How far ahead of a train without a plan its way on is kept free of standing trains at most. [cm]
-	constexpr float NoStandReach = 200000.f;
+	// A failed plan looks at most this many stops for where it may stand for good, once it has found one.
+	constexpr int32 MaxStandChecks = 20000;
 	constexpr float MinPassSpeed = 50.f;
 	// Speeds a train may pass a track end at besides the fastest and slowest it can reach there, as shares of its
 	// cruising speed, and the number of speed bands its states there are told apart by.
@@ -233,26 +233,41 @@ namespace
 			ForcedReach = FMath::Square(Train.Speed) / (2.f * Brake);
 		}
 
-		// Plans the train along Route (bLastIsGoal: its last step is the goal). With no way there it stands for good where it
-		// may stand: where it is, else at its furthest stop so (Docs/Debugging.md, "1.8.0" and "1.16.0").
+		// Plans the train along Route (bLastIsGoal: its last step is the goal). With no way there it stands for good at the
+		// furthest place it may stop (Docs/Debugging.md, "3.0.0"): CanStandAt lets it, and its body is on the route of no
+		// train it waits for, directly or through others (WaitChain). Standing anywhere else could close a ring. Of those
+		// places it takes the furthest off the route of every train that goes elsewhere, if one is in reach (2.2.0).
 		void Plan(const TArray<int32>& InRoute, bool bLastIsGoal, FATSippResult& Out)
 		{
 			const int32 Final = SearchLeavingLater(InRoute, false, bLastIsGoal);
-			// With no way: where it may stand (CanStandAt), here or as far on as it gets; a train standing on another's way
-			// moves off it. Only with no such stop in reach does it stand on someone's way (logged as StandKind 5).
-			// First choice is a stop off the route of every train that doesn't go where this one goes: standing there for good
-			// holds up only trains that the same thing holds up (Docs/Debugging.md, "2.2.0").
-			const bool bHereClear = StandsClear();
-			const bool bHereAllowed = Final == INDEX_NONE && bHereClear && CanStandAt(0);
-			const int32 HereRouteOf = bHereAllowed ? OnRouteOf(0) : INDEX_NONE;
-			const bool bHereFree = bHereAllowed && HereRouteOf == INDEX_NONE;
-			const int32 Stand = Final != INDEX_NONE ? Final : bHereFree ? 0 : FurthestFree != INDEX_NONE ? FurthestFree : bHereAllowed ? 0
-				: FurthestClear != INDEX_NONE ? FurthestClear : bHereClear ? 0 : FurthestStopped != INDEX_NONE ? FurthestStopped : FurthestAny;
+			int32 Stand = Final;
+			if (Final == INDEX_NONE)
+			{
+				const TSet<int32> Chain = WaitChain();
+				int32 Allowed = INDEX_NONE;
+				int32 Free = INDEX_NONE;
+				FindStand(Chain, Allowed, Free);
+				const bool bHereClear = StandsClear();
+				if (Free != INDEX_NONE)
+				{
+					Stand = Free;
+					Out.StandKind = 1;
+				}
+				else if (Allowed != INDEX_NONE)
+				{
+					Stand = Allowed;
+					Out.StandKind = 2;
+					Out.StandOnRouteOf = OnRouteOf(Stand);
+				}
+				else
+				{
+					// No place it may stop in reach: the layout leaves it on the way of a train it waits for.
+					Stand = FurthestClear != INDEX_NONE ? FurthestClear : bHereClear ? 0 : FurthestStopped != INDEX_NONE ? FurthestStopped : FurthestAny;
+					Out.StandKind = Stand == FurthestClear ? 3 : Stand == 0 && bHereClear ? 4 : Stand == FurthestStopped ? 5 : 6;
+					Out.StandOnRouteOf = OnRouteOfAny(Stand, Chain);
+				}
+			}
 			Build(Stand, Final != INDEX_NONE, Out);
-			const bool bOnRoute = Final == INDEX_NONE && !bHereFree && FurthestFree == INDEX_NONE && ((Stand == 0 && bHereAllowed) || (Stand != 0 && Stand == FurthestClear));
-			Out.StandKind = Final != INDEX_NONE ? 0 : Stand == 0 && bHereFree ? 1 : Stand == FurthestFree ? 2 : bOnRoute ? 6 : Stand == FurthestClear ? 2 : Stand == 0 && bHereClear ? 5
-				: Stand == FurthestStopped ? 3 : 4;
-			Out.StandOnRouteOf = !bOnRoute ? INDEX_NONE : Stand == 0 ? HereRouteOf : OnRouteOf(Stand);
 			// No way: held up by the booking that ended the attempt that got furthest; with none named and the state limit
 			// reached, the search ran out of room.
 			if (Final == INDEX_NONE && BestBlockedBy != INDEX_NONE)
@@ -281,8 +296,6 @@ namespace
 			OutWhy.bSearchOutOfRoom = Final == INDEX_NONE && bHitBudget;
 			OutWhy.SearchRefusedJunction = RefusedJunction;
 			OutWhy.SearchRefusedBooked = RefusedBooked;
-			OutWhy.SearchRefusedNoStand = RefusedNoStand;
-			OutWhy.SearchNoStandOwner = NoStandOwner;
 			return Final != INDEX_NONE ? RouteTo(Final) : TArray<int32>();
 		}
 
@@ -299,8 +312,7 @@ namespace
 			BestBlockedBy = INDEX_NONE;
 			BestBlockedAt = INDEX_NONE;
 			bBestBlockedByRank = false;
-			RefusedJunction = RefusedBooked = RefusedNoStand = 0;
-			NoStandOwner = INDEX_NONE;
+			RefusedJunction = RefusedBooked = 0;
 			int32 BestStep = -2;
 			StateBudget = bInFree ? FMath::Max(Cycle.MaxStates / RouteSearchShare, 1) : Train.bStanding ? FMath::Max(Cycle.MaxStates / DepartPasses, 1) : Cycle.MaxStates;
 			int32 Final = INDEX_NONE;
@@ -388,7 +400,6 @@ namespace
 			}
 			FurthestStopped = Train.bStanding ? 0 : INDEX_NONE;
 			FurthestClear = FurthestStopped;
-			FurthestFree = INDEX_NONE;
 			FurthestAny = 0;
 			if (InRoute.Num() == 0)
 			{
@@ -440,9 +451,8 @@ namespace
 			return INDEX_NONE;
 		}
 
-		// Keeps the furthest stop reached, the furthest where the train may stand (CanStandAt), the furthest of those off every
-		// route of a train that doesn't go where this one goes (OnRouteOf), and the furthest state of any kind, for a plan
-		// that can't reach the goal.
+		// Keeps the furthest stop reached, the furthest where the train may stand (CanStandAt) and the furthest state of any
+		// kind, for a plan that can't reach the goal and has no place to stop in reach (FindStand).
 		void Note(int32 Index)
 		{
 			const FState& State = States[Index];
@@ -451,22 +461,105 @@ namespace
 			{
 				FurthestStopped = Index;
 			}
-			const bool bClearer = State.bStopped && Better(FurthestClear);
-			const bool bFreer = State.bStopped && Better(FurthestFree);
-			if ((bClearer || bFreer) && CanStandAt(Index))
+			if (State.bStopped && Better(FurthestClear) && CanStandAt(Index))
 			{
-				if (bClearer)
-				{
-					FurthestClear = Index;
-				}
-				if (bFreer && OnRouteOf(Index) == INDEX_NONE)
-				{
-					FurthestFree = Index;
-				}
+				FurthestClear = Index;
 			}
 			if (Better(FurthestAny))
 			{
 				FurthestAny = Index;
+			}
+		}
+
+		// The trains this one waits for, directly or through others (FATSippCycle::WaitsFor): from what held up this plan,
+		// the train it stands behind, and what it waited for last.
+		TSet<int32> WaitChain() const
+		{
+			TSet<int32> Chain;
+			TArray<int32> Open;
+			auto Add = [&](int32 Each)
+			{
+				if (Each != Slot && Cycle.Trains.IsValidIndex(Each) && !Chain.Contains(Each))
+				{
+					Chain.Add(Each);
+					Open.Add(Each);
+				}
+			};
+			Add(BestBlockedBy);
+			Add(Train.HeldBy);
+			if (Cycle.WaitsFor.IsValidIndex(Slot))
+			{
+				for (const int32 Each : Cycle.WaitsFor[Slot])
+				{
+					Add(Each);
+				}
+			}
+			while (Open.Num() > 0)
+			{
+				const int32 Each = Open.Pop(EAllowShrinking::No);
+				if (Cycle.WaitsFor.IsValidIndex(Each))
+				{
+					for (const int32 Next : Cycle.WaitsFor[Each])
+					{
+						Add(Next);
+					}
+				}
+			}
+			return Chain;
+		}
+
+		// For a plan that can't reach the goal, the furthest stopped states where the train may stand for good: CanStandAt
+		// lets it (and at state 0 its body is clear, StandsClear), and its body is on the route of no train in Chain
+		// (OnRouteOfAny); and the furthest of those also off the route of every train that goes elsewhere (OnRouteOf).
+		// INDEX_NONE for none.
+		void FindStand(const TSet<int32>& Chain, int32& OutAllowed, int32& OutFree) const
+		{
+			OutAllowed = INDEX_NONE;
+			OutFree = INDEX_NONE;
+			TArray<int32> Stops;
+			for (int32 Index = 0; Index < States.Num(); ++Index)
+			{
+				if (States[Index].bStopped)
+				{
+					Stops.Add(Index);
+				}
+			}
+			Stops.Sort([this](int32 A, int32 B)
+			{
+				const FState& X = States[A];
+				const FState& Y = States[B];
+				return X.Step != Y.Step ? X.Step > Y.Step : X.Pos != Y.Pos ? X.Pos > Y.Pos : X.Arrive < Y.Arrive;
+			});
+			// Whether a place (route step and front position) is off the chain's routes, and off those going elsewhere.
+			TMap<uint64, TPair<bool, bool>> Places;
+			int32 Checked = 0;
+			for (const int32 Index : Stops)
+			{
+				if (OutAllowed != INDEX_NONE && ++Checked > MaxStandChecks)
+				{
+					break;
+				}
+				const FState& State = States[Index];
+				const uint64 Place = (static_cast<uint64>(static_cast<uint32>(State.Step)) << 32) | static_cast<uint32>(FMath::RoundToInt(State.Pos));
+				TPair<bool, bool>* Known = Places.Find(Place);
+				if (!Known)
+				{
+					const bool bOffChain = OnRouteOfAny(Index, Chain) == INDEX_NONE;
+					Known = &Places.Add(Place, TPair<bool, bool>(bOffChain, bOffChain && OnRouteOf(Index) == INDEX_NONE));
+				}
+				if (!Known->Key || (OutAllowed != INDEX_NONE && !Known->Value) || (Index == 0 && !StandsClear()) || !CanStandAt(Index))
+				{
+					continue;
+				}
+				if (OutAllowed == INDEX_NONE)
+				{
+					OutAllowed = Index;
+				}
+				if (Known->Value)
+				{
+					OutFree = Index;
+					return;
+				}
 			}
 		}
 
@@ -687,9 +780,8 @@ namespace
 		}
 
 		// Whether the train may stand (wait, or stand for good) at stopped state Index: its body is clear of every switch and
-		// crossing; no other train is booked on what it stands on after it gets there; and none of it is on the way on of a
-		// train without a plan (FATSippCycle::NoStand), which books nothing there. Trains following it, and trains ahead of
-		// it the same way, don't count (Docs/Debugging.md, "1.16.0").
+		// crossing, and no other train is booked on what it stands on after it gets there. Trains following it, and trains
+		// ahead of it the same way, don't count (Docs/Debugging.md, "1.16.0").
 		bool CanStandAt(int32 Index) const
 		{
 			int32 Owner = INDEX_NONE;
@@ -724,8 +816,39 @@ namespace
 			return Owner;
 		}
 
-		// Why the train may not stand at state Index (None: it may), and for a booking or a train's way out, whose.
-		enum class EStandRefusal : uint8 { None, Junction, Booked, NoStand };
+		// A train in Owners whose route runs over a track the body standing at state Index is on; INDEX_NONE if none. A train
+		// ahead of this one on its route is on its own front track ahead of this one, so that track doesn't count for it
+		// (queuing behind it is allowed); the rest of its route does (it may come round to here).
+		int32 OnRouteOfAny(int32 Index, const TSet<int32>& Owners) const
+		{
+			int32 Owner = INDEX_NONE;
+			if (Owners.Num() == 0)
+			{
+				return Owner;
+			}
+			ForEachOpen(Index, States[Index].Pos, [&](const FOpenResource& Open)
+			{
+				const TArray<int32>* OnIt = Owner == INDEX_NONE && Open.Resource < Graph.Length.Num() ? Cycle.RouteOn.Find(Open.Resource) : nullptr;
+				if (!OnIt)
+				{
+					return;
+				}
+				for (const int32 Each : *OnIt)
+				{
+					const TArray<int32>& Its = Cycle.Trains[Each].Route;
+					const bool bItsFront = Train.First.Contains(Each) && Its.Num() > 0 && Graph.TrackOf.IsValidIndex(Its[0]) && Graph.TrackOf[Its[0]] == Open.Resource;
+					if (Each != Slot && Owners.Contains(Each) && !bItsFront)
+					{
+						Owner = Each;
+						return;
+					}
+				}
+			});
+			return Owner;
+		}
+
+		// Why the train may not stand at state Index (None: it may), and for a booking, whose.
+		enum class EStandRefusal : uint8 { None, Junction, Booked };
 		EStandRefusal StandRefusal(int32 Index, int32& OutOwner) const
 		{
 			const FState& State = States[Index];
@@ -750,18 +873,6 @@ namespace
 						return;
 					}
 				}
-				if (const TArray<int32>* Owners = Cycle.NoStand.Find(Open.Resource))
-				{
-					for (const int32 Owner : *Owners)
-					{
-						if (IsOther(Owner, Open.Resource))
-						{
-							Why = EStandRefusal::NoStand;
-							OutOwner = Owner;
-							return;
-						}
-					}
-				}
 			});
 			return Why;
 		}
@@ -780,7 +891,6 @@ namespace
 			{
 			case EStandRefusal::Junction: ++RefusedJunction; break;
 			case EStandRefusal::Booked: ++RefusedBooked; break;
-			case EStandRefusal::NoStand: ++RefusedNoStand; NoStandOwner = Owner; break;
 			default: break;
 			}
 		}
@@ -1791,7 +1901,6 @@ namespace
 		TSet<int32> ReachedTracks;
 		int32 FurthestStopped = INDEX_NONE;
 		int32 FurthestClear = INDEX_NONE;
-		int32 FurthestFree = INDEX_NONE;
 		int32 FurthestAny = 0;
 		// Moves left out because the train can't reach the speed, its tail can't keep to a window, the stay at the goal
 		// doesn't fit, or it would stall on a climb, for the log.
@@ -1800,12 +1909,9 @@ namespace
 		int32 RejectedStay = 0;
 		int32 RejectedClimb = 0;
 		int32 RejectedJunction = 0;
-		// A route search's waits refused by CanStandAt (on a junction, where another train is booked, on a planless train's
-		// way out), and the last planless train so, for the log.
+		// A route search's waits refused by CanStandAt (on a junction, where another train is booked), for the log.
 		int32 RefusedJunction = 0;
 		int32 RefusedBooked = 0;
-		int32 RefusedNoStand = 0;
-		int32 NoStandOwner = INDEX_NONE;
 		// SearchLeavingLater: the earliest the train may leave from where it stands in this search, and the first later
 		// departure a move found would fit at. [world s]
 		double DepartFloor = 0.0;
@@ -1842,67 +1948,8 @@ void ATSipp::Run(FATSippCycle& Cycle)
 	{
 		return;
 	}
-	// Ways on of trains without a plan: from the front along the route, through the first switch or crossing ahead and on
-	// until the whole body could stand clear of it (or NoStandReach), where nobody else may come to a stand. A failed
-	// plan books nothing ahead of the train, so without this a train held up elsewhere could stop right on its way out
-	// and lock it in (Docs/Debugging.md, "1.16.0").
-	Cycle.NoStand.Reset();
 	const FATSippGraph& Network = *Cycle.Graph;
-	for (int32 Slot = 0; Slot < Count; ++Slot)
-	{
-		const FATSippTrain& Train = Cycle.Trains[Slot];
-		if (!Train.bNoPlan || Train.Turn != EATSippTurn::Plan)
-		{
-			continue;
-		}
-		auto Mark = [&](int32 Resource)
-		{
-			if (Resource != INDEX_NONE)
-			{
-				Cycle.NoStand.FindOrAdd(Resource).AddUnique(Slot);
-			}
-		};
-		float Ahead = 0.f;
-		float ClearRun = 0.f;
-		bool bPassed = false;
-		for (int32 Step = 0; Step < Train.Route.Num(); ++Step)
-		{
-			const int32 Exit = Train.Route[Step];
-			if (!Network.TrackOf.IsValidIndex(Exit))
-			{
-				break;
-			}
-			const int32 Track = Network.TrackOf[Exit];
-			const float Length = Step == 0 ? Train.FirstEnd : Network.Length[Track];
-			Mark(Track);
-			for (const FATSippZone& Zone : Network.ZonesOf[Track])
-			{
-				Mark(Zone.Resource);
-			}
-			Ahead += Length;
-			if (Network.ZonesOf[Track].Num() > 0)
-			{
-				bPassed = true;
-				ClearRun = 0.f;
-			}
-			else
-			{
-				ClearRun += Length;
-			}
-			if ((bPassed && ClearRun >= Train.Length) || Ahead >= NoStandReach)
-			{
-				break;
-			}
-			const int32 Joint = Network.JointOf[Exit];
-			if (Joint != INDEX_NONE)
-			{
-				Mark(Network.JointResource(Joint));
-				bPassed = true;
-				ClearRun = 0.f;
-			}
-		}
-	}
-	// Every train's route, by track (OnRouteOf).
+	// Every train's route, by track (OnRouteOf, OnRouteOfAny), and who waits for whom as the cycle starts (WaitChain).
 	Cycle.RouteOn.Reset();
 	for (int32 Slot = 0; Slot < Count; ++Slot)
 	{
@@ -1913,6 +1960,12 @@ void ATSipp::Run(FATSippCycle& Cycle)
 				Cycle.RouteOn.FindOrAdd(Network.TrackOf[Exit]).AddUnique(Slot);
 			}
 		}
+	}
+	Cycle.WaitsFor.Reset();
+	Cycle.WaitsFor.SetNum(Count);
+	for (int32 Slot = 0; Slot < Count; ++Slot)
+	{
+		Cycle.WaitsFor[Slot] = Cycle.Trains[Slot].WaitsFor;
 	}
 	// Route searches first, side by side, against the bookings as the cycle starts; each new route is then planned
 	// exactly at its train's turn.
@@ -1996,8 +2049,6 @@ void ATSipp::Run(FATSippCycle& Cycle)
 			Result.bSearchOutOfRoom = Why.bSearchOutOfRoom;
 			Result.SearchRefusedJunction = Why.SearchRefusedJunction;
 			Result.SearchRefusedBooked = Why.SearchRefusedBooked;
-			Result.SearchRefusedNoStand = Why.SearchRefusedNoStand;
-			Result.SearchNoStandOwner = Why.SearchNoStandOwner;
 		}
 		for (const FATSippPass& Pass : Result.Passes)
 		{
@@ -2018,6 +2069,23 @@ void ATSipp::Run(FATSippCycle& Cycle)
 			Booking.bHeld = Pass.bHeld;
 			Booking.bCommitted = Pass.bCommitted;
 			Cycle.Table.Add(Pass.Resource, Booking);
+		}
+		// Whom it waits for now: its plan's wait, what held up a failed plan, the train it stands behind. A failed plan
+		// that names no train keeps what it waited for before. Questions asked about a leg change nothing.
+		if (!Train.bProbe)
+		{
+			TArray<int32> Waits;
+			for (const int32 Each : {Result.WaitFor, Result.bFailed ? Result.BlockedBy : INDEX_NONE, Train.HeldBy})
+			{
+				if (Each != Slot && Cycle.Trains.IsValidIndex(Each))
+				{
+					Waits.AddUnique(Each);
+				}
+			}
+			if (Waits.Num() > 0 || !Result.bFailed)
+			{
+				Cycle.WaitsFor[Slot] = MoveTemp(Waits);
+			}
 		}
 	};
 

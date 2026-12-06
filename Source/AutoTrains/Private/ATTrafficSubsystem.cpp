@@ -1620,6 +1620,24 @@ void AATTrafficSubsystem::LogDeadlocks()
 			continue;
 		}
 		UE_LOG(LogAutoTrains, Warning, TEXT("traffic: DEADLOCK: %s -> %s"), *FString::Join(Names, TEXT(" -> ")), *Names[0]);
+		// Every member's plan failed with no stop off the routes of the trains it waits for in reach: the ring is the layout's,
+		// not the planner's choice (Docs/Debugging.md, "3.0.0"). Where each stands, so a passing place can go there.
+		const bool bLayout = Chain.Num() > 0 && !Chain.ContainsByPredicate([](const FATTrafficTrain* Member) { return Member->PlanStandKind < 3; });
+		if (bLayout)
+		{
+			TArray<FString> Places;
+			for (const FATTrafficTrain* Member : Chain)
+			{
+				TArray<FString> Tracks;
+				for (const AFGBuildableRailroadTrack* Track : Member->Occupied)
+				{
+					Tracks.Add(TrackName(Track));
+				}
+				Places.Add(FString::Printf(TEXT("%s on %s"), *TrainName(Member->Train.Get()), *FString::Join(Tracks, TEXT(", "))));
+			}
+			UE_LOG(LogAutoTrains, Warning, TEXT("traffic: LAYOUT DEADLOCK: none of these trains has a place to wait off the others' routes in reach; a siding or passing loop near one of them would let it step aside: %s"),
+				*FString::Join(Places, TEXT("; ")));
+		}
 		for (const FATTrafficTrain* Member : Chain)
 		{
 			UE_LOG(LogAutoTrains, Warning, TEXT("traffic: DEADLOCK:   %s: %s; that train %s the place"), *TrainName(Member->Train.Get()), *Member->BlockedReason,

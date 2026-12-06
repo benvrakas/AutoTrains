@@ -187,9 +187,9 @@ struct FATSippTrain
 	double GoalDwell = 0.0;
 	// Only asked about: planned after every other train, never moved up before one.
 	bool bProbe = false;
-	// Its last plan failed, so it books nothing ahead of itself: its way on along Route is kept free of standing trains
-	// (FATSippCycle::NoStand).
-	bool bNoPlan = false;
+	// The slots it waited for at the end of the last cycle (its plan's wait, what held up its failed plan, the train it
+	// queues behind or that holds it where it stands), for the wait chains (FATSippCycle::WaitsFor).
+	TArray<int32> WaitsFor;
 	// What its plan books for the other trains: what its front enters up to here, past which its route is a plan, not a
 	// promise (Docs/Debugging.md, "2.0.0"); locked, held and committed passes always. [cm from the front now]
 	float Horizon = MAX_flt;
@@ -220,11 +220,11 @@ struct FATSippResult
 	// BlockedBy's booking on BlockedAt (INDEX_NONE if unknown).
 	bool bFailed = false;
 	int32 StandStep = -1;
-	// Where a failed plan stands: 1 where it is (it may stand there: CanStandAt, and off every route of a train that doesn't
-	// go where it goes), 2 its furthest stop so, 6 where it is or its furthest stop where CanStandAt lets it but on such a
-	// route (StandOnRouteOf's; none off them in reach), 5 where it is, clear of every switch and crossing but on another
-	// train's way (no stop it may stand at in reach), 3 its furthest stop, 4 its furthest state; 0 for a plan that
-	// reaches its goal.
+	// Where a failed plan stands (Docs/Debugging.md, "3.0.0"); 0 for a plan that reaches its goal. Where it may stop:
+	// 1 its furthest such place off the route of every train that goes elsewhere, 2 its furthest such place, on the route
+	// of a train that goes elsewhere (StandOnRouteOf). With none in reach: 3 its furthest stop clear of switches,
+	// crossings and later bookings, 4 where it is, clear of switches and crossings, 5 its furthest stop, 6 its furthest
+	// state; on the route of a train it waits for (StandOnRouteOf) if any.
 	int32 StandKind = 0;
 	int32 StandOnRouteOf = INDEX_NONE;
 	int32 BlockedBy = INDEX_NONE;
@@ -245,14 +245,12 @@ struct FATSippResult
 	double SearchMilliseconds = 0.0;
 	// A route search that found nothing: the booking that ended the attempt that got furthest (its train's slot and the
 	// resource), whether it stopped at its state limit, and the waits it needed but may not make there (CanStandAt): on a
-	// junction, where another train is booked, on the way out of a train with no plan (the last such train's slot).
+	// junction, where another train is booked.
 	int32 SearchBlockedBy = INDEX_NONE;
 	int32 SearchBlockedAt = INDEX_NONE;
 	bool bSearchOutOfRoom = false;
 	int32 SearchRefusedJunction = 0;
 	int32 SearchRefusedBooked = 0;
-	int32 SearchRefusedNoStand = 0;
-	int32 SearchNoStandOwner = INDEX_NONE;
 	// The plan's search: its states, and the moves it left out because the train couldn't reach the speed, its tail
 	// couldn't keep to a window, the stay at the goal didn't fit, it would have stalled on a climb, or it would have
 	// waited long across a junction.
@@ -276,12 +274,11 @@ struct FATSippCycle
 	int32 MaxStates = 200000;
 	TArray<FATSippTrain> Trains;
 	FATSippTable Table;
-	// Per resource, the slots without a plan (bNoPlan) whose way on passes it: no other train comes to a stand there.
-	// Filled by Run.
-	TMap<int32, TArray<int32>> NoStand;
-	// Per track, the slots whose route runs over it, from their front on: where a train that stands for good may not stand
-	// unless they go where it goes. Filled by Run.
+	// Per track, the slots whose route runs over it, from their front on (a docked train's: its next leg). Filled by Run.
 	TMap<int32, TArray<int32>> RouteOn;
+	// Per slot, the slots it waits for: each train's FATSippTrain::WaitsFor, replaced by its new plan's at its turn. A
+	// train's wait chain is everything reachable from it here. Filled by Run.
+	TArray<TArray<int32>> WaitsFor;
 	TArray<FATSippResult> Results;
 	// The order the turns were planned in, and the (train, train it goes before from the next cycle on) move.
 	TArray<int32> Order;

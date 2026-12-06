@@ -1188,6 +1188,81 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 3.0.0: one rule for where a train may stand for good
+
+IB server, 2026-12-05 20:42-21:44 UTC (AT 2.2.0 + SmartTrains 0.63.1, 69 trains, no players):
+- 49 DEADLOCK ring episodes in 51 minutes, of 2 to 14 trains, about 45 safeguard pass-throughs an hour.
+- 45 of the 49 included a train standing at a platform's stop point, undocked, with a failed plan. In 64 of 67 such
+  cases SmartTrains had logged that train leaving that same station: it had finished there and never pulled out.
+- "It stands where it is" was the outcome of a failed plan 3,154 times in the hour.
+- The run before (AT 2.1.1, 40 h) had 93 % of its 2,864 ring reports with the blocking lock on a platform track.
+- The analysis and its scripts: the plan file `network-flow.md` (outside the repo), from the server logs, the
+  telemetry and the 12-05 autosave's track graph.
+
+Example, the Nitrogen pair (14:52 CST), on the loop Rocky Desert Nitrogen Gas Out 1 -> No Man's Land Nitrogen Gas In 1:
+1. #0030 left No Man's Land at 14:52:05; #0062 left Rocky Desert at 14:52:23. Each one's next stop was the platform
+   the other stood in.
+2. Neither plan could reach its goal, the other's platform being booked for good.
+3. Each stood "where it is": in the platform it had just left, booked for good ("locked committed").
+4. This went on for 20 minutes and pulled in up to 13 more trains.
+
+Either could have driven toward its goal and waited near it, freeing its own platform for the other.
+
+Why the old rules let this happen. Each of the stand rules since 1.8.0 fixed one shape of ring (1.8.0, 1.11/1.12,
+1.15, 1.16, 2.0, 2.1, 2.2):
+- 1.8.0: a failed standing train stays where it is if that is clear of junctions.
+- 1.16.0 (`NoStand`): only a failed train's own way on is kept free, not its goal.
+- 2.2.0 (`OnRouteOf`): counts a train whose route passes this one's goal as "going where it goes", and in a swap the
+  other train's route starts at that goal.
+
+The rule now (`FPlanner::Plan`, `WaitChain`, `FindStand`, `OnRouteOfAny`). It comes from deadlock avoidance in
+AGV and railway practice: a train may stand for good only where its body is on the route of no train it waits for,
+directly or through others.
+- **Wait chain:** `FATSippCycle::WaitsFor` holds, per train, the trains it waits for: its plan's wait, the train
+  that held up its failed plan, the train it stands behind. The game thread fills it from last cycle's
+  `PlanWaitFor`, `BlockedBy` and `HeldInPlaceBy` (`FATSippTrain::WaitsFor`), and `Run` replaces each train's entry
+  with its new plan's at its turn. The chain is everything reachable from the failed train, starting from this
+  plan's blocker, its `HeldBy` and its last entry.
+- **Where it stands:** a failed plan takes the furthest stopped state of its search where `CanStandAt` lets it (no
+  junction under it, nobody booked there after it arrives) and `OnRouteOfAny` finds no chain member's route over its
+  body.
+  - Routes come from `RouteOn`, which counts from each train's front; for a docked train that is its next leg.
+  - A chain member ahead of it on its route (`First`) doesn't count on its own front track, so same-way queues stay
+    allowed. Its route further on does count.
+  - Among those places it prefers the furthest one also off the route of every train going elsewhere (2.2.0's
+    `OnRouteOf`, now only a preference).
+  - So a train that finished at a platform another train in its chain is heading for pulls out, and a train blocked
+    far ahead drives on to the last place it may stand, as at a chain signal.
+- **No such place in reach:** it stands as before (furthest stop clear of junctions, where it is, furthest stop,
+  furthest state), and `StandOnRouteOf` names the chain member whose route it is on.
+  - If every member of a ring is in that state, the ring is the layout's: "traffic: LAYOUT DEADLOCK" names the
+    tracks each member stands on (two trains facing each other on a single track with no passing place).
+  - The safeguard passes as before.
+- **StandKind:**
+  - 1: allowed and in nobody's way.
+  - 2: allowed, but on the route of a train going elsewhere.
+  - 3 to 6: no allowed place in reach. These are counted in the minute summary as "with no stop off the routes of
+    the trains they wait for in reach".
+- **Removed:**
+  - `NoStand`, `FATSippTrain::bNoPlan` and the "on the way out of a train with no plan" route-search count. A failed
+    train's way on is covered by the chain rule for stands for good. Timed waits there are bookings its next plan
+    goes round.
+  - 1.8.0's "a failed standing train stays".
+  - `FurthestFree`.
+
+Tests (`Source/AutoTrains/Private/Tests/ATSippTests.cpp`, `sfmod test AutoTrains`), small networks as plain data
+through `ATSipp::Run`:
+- the station swap: the first train drives on to the track before the other's platform, and the other then plans
+  through;
+- a same-way queue: the follower stands right behind the leader;
+- two trains head on on a single track: both report no allowed place, naming the other.
+
+Watch on the IB server:
+- DEADLOCK rings and pass-throughs per hour (were about 45);
+- "stands where it is, with no stop off the routes..." lines;
+- LAYOUT DEADLOCK lines (each names a place for a siding);
+- the planner's cycle time.
+
 ## 2.2.0: a train that stands for good stands off the routes of trains going elsewhere
 
 IB server, 2026-12-04 04:21:51 UTC (AT 2.1.1, ST 0.58.1): a ring of 7 trains at the Swamp aluminium stations,

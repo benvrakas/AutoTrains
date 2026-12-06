@@ -1697,8 +1697,6 @@ void AATTrafficSubsystem::StartPlanCycle(double Now, float DeltaSeconds, bool bW
 			Out.Kind = EATSippKind::Moving;
 			Out.bRanked = true;
 			Out.MinDepart = Now;
-			// Its last plan failed: it books nothing ahead, so its way on is kept free of standing trains.
-			Out.bNoPlan = State.PlanFailedSince >= 0.0;
 			FTrainDockingRuleSet Rules;
 			const AFGRailroadTimeTable* TimeTable = Train ? Train->GetTimeTable() : nullptr;
 			// A driven-to goal: it stands there until it is sent on, and its route there isn't searched again.
@@ -1755,8 +1753,6 @@ void AATTrafficSubsystem::StartPlanCycle(double Now, float DeltaSeconds, bool bW
 				Out.Kind = EATSippKind::Predicted;
 				Out.bRanked = false;
 				Out.MinDepart = Depart;
-				// Its departure found no way last time: its way out is kept free of standing trains.
-				Out.bNoPlan = IsOpen(State.PredictedArrival);
 				FTrainDockingRuleSet Rules;
 				Out.GoalDwell = GetExpectedStay(Train, State.PredictedStation.Get(), GetStopRules(Train, State.PredictedStop, State.PredictedStation.Get(), Rules), -1);
 				continue;
@@ -1789,6 +1785,20 @@ void AATTrafficSubsystem::StartPlanCycle(double Now, float DeltaSeconds, bool bW
 			Out.Standing.Add(ResourceOf(Key));
 		}
 		Out.Standing.Remove(INDEX_NONE);
+	}
+	// Whom each train waited for at the end of the last cycle, for the wait chains (Docs/Debugging.md, "3.0.0"): its
+	// plan's wait or what held up its failed plan, the train in its way at the grants, the train holding it where it stands.
+	for (int32 Slot = 0; Slot < Turns.Num(); ++Slot)
+	{
+		const FATTrafficTrain& State = *Turns[Slot].State;
+		for (const TWeakObjectPtr<AFGTrain>& Other : {State.PlanWaitFor, State.BlockedBy, State.HeldInPlaceBy})
+		{
+			const int32* OtherSlot = Other.IsValid() ? SlotOf.Find(Other.Get()) : nullptr;
+			if (OtherSlot && *OtherSlot != Slot)
+			{
+				Cycle->Trains[Slot].WaitsFor.AddUnique(*OtherSlot);
+			}
+		}
 	}
 	// The bookings as they are: what trains later in the order keep from earlier ones until their turn.
 	Cycle->Table.Init(Graph.NumResources(), Turns.Num());
@@ -1987,9 +1997,7 @@ void AATTrafficSubsystem::ApplyPlan(FATTrafficTrain& State, const FATSippCycle& 
 		{
 			Why += TEXT(", stopped at its state limit");
 		}
-		Why += FString::Printf(TEXT("; waits it may not make: %d on a junction, %d where a train is booked, %d on the way out of a train with no plan%s"),
-			Result.SearchRefusedJunction, Result.SearchRefusedBooked, Result.SearchRefusedNoStand,
-			Result.SearchNoStandOwner != INDEX_NONE ? *FString::Printf(TEXT(" (last: %s)"), *NameOf(TrainOf(Result.SearchNoStandOwner))) : TEXT(""));
+		Why += FString::Printf(TEXT("; waits it may not make: %d on a junction, %d where a train is booked"), Result.SearchRefusedJunction, Result.SearchRefusedBooked);
 		UE_LOG(LogAutoTrains, Verbose, TEXT("planner: %s searched for another route to its goal, as its plan %s: none found (%d states, %.2f ms on a worker): %s"),
 			*NameOf(State.Train.Get()), Result.bFailed ? TEXT("finds no way") : TEXT("never gets there"), Result.SearchStates, Result.SearchMilliseconds, *Why);
 	}
@@ -2053,6 +2061,7 @@ void AATTrafficSubsystem::ApplyPlan(FATTrafficTrain& State, const FATSippCycle& 
 	AFGTrain* WaitFor = TrainOf(Result.WaitFor != INDEX_NONE ? Result.WaitFor : Result.bFailed ? Result.BlockedBy : INDEX_NONE);
 	State.PlanWaitFor = WaitFor ? TWeakObjectPtr<AFGTrain>(WaitFor) : Result.bFailed && !State.PlanFailure.IsEmpty() ? State.PlanWaitFor : TWeakObjectPtr<AFGTrain>();
 	State.PlanArrival = Result.bFailed ? OpenTime : Result.Arrival;
+	State.PlanStandKind = Result.bFailed ? Result.StandKind : 0;
 	if (State.SearchedArrival < 0.0 && !IsOpen(State.PlanArrival))
 	{
 		State.SearchedArrival = State.PlanArrival;
@@ -2090,8 +2099,8 @@ void AATTrafficSubsystem::ApplyPlan(FATTrafficTrain& State, const FATSippCycle& 
 		Failure = Result.BlockedAt != INDEX_NONE ? FString::Printf(TEXT("no way on past %s for %s"), *Name(Result.BlockedAt), *NameOf(TrainOf(Result.BlockedBy)))
 			: FString::Printf(TEXT("no way to its goal: %s"), *Why);
 	}
-	mPlanStoodInWay += Result.bFailed && Result.StandKind == 5 ? 1 : 0;
-	mPlanStoodOnRoute += Result.bFailed && Result.StandKind == 6 ? 1 : 0;
+	mPlanStoodInWay += Result.bFailed && Result.StandKind >= 3 ? 1 : 0;
+	mPlanStoodOnRoute += Result.bFailed && Result.StandKind == 2 ? 1 : 0;
 	const bool bNoStopInReach = Result.bFailed && !Cycle.Trains[Slot].bStanding && Result.StandStep < 0 && Result.RejectedMotion > 0 && !Result.bOutOfRoom;
 	if (bNoStopInReach)
 	{
@@ -2155,10 +2164,13 @@ void AATTrafficSubsystem::ApplyPlan(FATTrafficTrain& State, const FATSippCycle& 
 		if (!Failure.IsEmpty())
 		{
 			++mPlanFailures;
-			static const TCHAR* const Stands[] = { TEXT("at its goal"), TEXT("where it is"), TEXT("at its furthest stop in nobody's way"),
-				TEXT("at its furthest stop"), TEXT("as far as it gets"), TEXT("where it is, on another train's way (no stop in nobody's way in reach)"),
-				TEXT("at its furthest stop in nobody's way but on the route of a train that goes elsewhere (none off such routes in reach)") };
-			const FString OnRoute = Result.StandOnRouteOf != INDEX_NONE ? FString::Printf(TEXT(" (%s)"), *NameOf(TrainOf(Result.StandOnRouteOf))) : FString();
+			// Docs/Debugging.md, "3.0.0".
+			static const TCHAR* const Stands[] = { TEXT("at its goal"), TEXT("at its furthest stop in nobody's way"),
+				TEXT("at its furthest stop off the routes of the trains it waits for, but on the route of a train that goes elsewhere (none off such routes in reach)"),
+				TEXT("at its furthest stop clear of switches and crossings, with no stop off the routes of the trains it waits for in reach"),
+				TEXT("where it is, with no stop off the routes of the trains it waits for in reach"),
+				TEXT("at its furthest stop, with no stop clear of switches and crossings in reach"), TEXT("as far as it gets") };
+			const FString OnRoute = Result.StandOnRouteOf != INDEX_NONE ? FString::Printf(TEXT(" (on the route of %s)"), *NameOf(TrainOf(Result.StandOnRouteOf))) : FString();
 			UE_LOG(LogAutoTrains, Verbose, TEXT("planner: %s: %s; it stands %s%s until that train has passed (%d states; left out: %d moves out of its reach, %d tail windows missed, %d stays at the goal that don't fit, %d moves it would stall on a climb, %d waits across a junction)"),
 				*NameOf(Train), *Failure, Stands[FMath::Clamp(Result.StandKind, 0, 6)], *OnRoute, Result.States, Result.RejectedMotion, Result.RejectedTail, Result.RejectedStay, Result.RejectedClimb, Result.RejectedJunction);
 		}
@@ -2482,7 +2494,7 @@ void AATTrafficSubsystem::UpdatePlannedTraffic(float DeltaSeconds)
 			HeldNow += Pair.Value.bHeldInPlace ? 1 : 0;
 		}
 		UE_LOG(LogAutoTrains, Log, TEXT("planner: %d trains held where they stand now"), HeldNow);
-		UE_LOG(LogAutoTrains, Log, TEXT("planner: last %.0f s: %d trains (%d driving), %d bookings now, %.2f ms per update; %d cycles, %.1f ms each on a worker, %d updates waited for one, %d trains moved up after a failed plan; %d plans, %d with a wait, %d failed, %d failed plans naming no train (%d out of room), %d too close to a new stop to stop, %d left standing on another train's way, %d on the route of a train going elsewhere, %d committed conflicts, %d reroutes, %d departures predicted"),
+		UE_LOG(LogAutoTrains, Log, TEXT("planner: last %.0f s: %d trains (%d driving), %d bookings now, %.2f ms per update; %d cycles, %.1f ms each on a worker, %d updates waited for one, %d trains moved up after a failed plan; %d plans, %d with a wait, %d failed, %d failed plans naming no train (%d out of room), %d too close to a new stop to stop, %d with no stop off the routes of the trains they wait for in reach, %d on the route of a train going elsewhere, %d committed conflicts, %d reroutes, %d departures predicted"),
 			PlanSummarySeconds, mStateOf.Num(), Driving.Num(), Bookings, mPlanUpdates > 0 ? mPlanSeconds * 1000.0 / mPlanUpdates : 0.0, mCycles,
 			mCycles > 0 ? mCycleMilliseconds / mCycles : 0.0, mCyclesLate, mPlanReorders, mPlans, mPlanWaits, mPlanFailures, mPlanUnnamed, mPlanOutOfRoom, mPlanTooClose, mPlanStoodInWay, mPlanStoodOnRoute, mPlanCommitted,
 			mPlanReroutes, mPlanPredictions);

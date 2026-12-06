@@ -241,6 +241,8 @@ namespace
 		{
 			const int32 Final = SearchLeavingLater(InRoute, false, bLastIsGoal);
 			int32 Stand = Final;
+			int32 StandKind = 0;
+			int32 StandOnRouteOf = INDEX_NONE;
 			if (Final == INDEX_NONE)
 			{
 				const TSet<int32> Chain = WaitChain();
@@ -251,23 +253,25 @@ namespace
 				if (Free != INDEX_NONE)
 				{
 					Stand = Free;
-					Out.StandKind = 1;
+					StandKind = 1;
 				}
 				else if (Allowed != INDEX_NONE)
 				{
 					Stand = Allowed;
-					Out.StandKind = 2;
-					Out.StandOnRouteOf = OnRouteOf(Stand);
+					StandKind = 2;
+					StandOnRouteOf = OnRouteOf(Stand);
 				}
 				else
 				{
 					// No place it may stop in reach: the layout leaves it on the way of a train it waits for.
 					Stand = FurthestClear != INDEX_NONE ? FurthestClear : bHereClear ? 0 : FurthestStopped != INDEX_NONE ? FurthestStopped : FurthestAny;
-					Out.StandKind = Stand == FurthestClear ? 3 : Stand == 0 && bHereClear ? 4 : Stand == FurthestStopped ? 5 : 6;
-					Out.StandOnRouteOf = OnRouteOfAny(Stand, Chain);
+					StandKind = Stand == FurthestClear ? 3 : Stand == 0 && bHereClear ? 4 : Stand == FurthestStopped ? 5 : 6;
+					StandOnRouteOf = OnRouteOfAny(Stand, Chain);
 				}
 			}
 			Build(Stand, Final != INDEX_NONE, Out);
+			Out.StandKind = StandKind;
+			Out.StandOnRouteOf = StandOnRouteOf;
 			// No way: held up by the booking that ended the attempt that got furthest; with none named and the state limit
 			// reached, the search ran out of room.
 			if (Final == INDEX_NONE && BestBlockedBy != INDEX_NONE)

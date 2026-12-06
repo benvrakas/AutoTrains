@@ -126,7 +126,7 @@ namespace
 
 // The Nitrogen pair of 2026-12-05: two trains on one loop, each standing in the platform it just left, which is the
 // other's next stop. Neither may stand there for good: the one planned first drives on and waits short of the other, which
-// then has a way to its stop.
+// then (next cycle, held up no longer where it was) has a way to its stop.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSippSwapTest, "AutoTrains.Planner.StationSwap", SippTestFlags)
 bool FATSippSwapTest::RunTest(const FString& Parameters)
 {
@@ -143,29 +143,47 @@ bool FATSippSwapTest::RunTest(const FString& Parameters)
 		}
 		return Route;
 	};
-	FATSippTrain X = StandingTrain(Net, Exits({0, 1, 2, 3}));
+	// Where the front gets behind a train ahead that stands for good: its rear (80 m train, front 1 m short of its track's
+	// end) Metres on from this one's front, less the stop distance.
+	auto Held = [](float Metres) { return Metres * 100.f - 1000.f; };
 	FATSippTrain Y = StandingTrain(Net, Exits({3, 4, 5, 0}));
-	// Each is ahead on the other's route, standing there for good after a failed plan: the gap to its rear (80 m train,
-	// front 1 m short of its platform's end) less the stop distance.
-	X.First.Add(1);
-	X.HeldBy = 1;
-	X.HeldAt = (1.f + 400.f + 119.f) * 100.f - 1000.f;
 	Y.First.Add(0);
 	Y.HeldBy = 0;
-	Y.HeldAt = (1.f + 400.f + 119.f) * 100.f - 1000.f;
-	X.WaitsFor.Add(1);
 	Y.WaitsFor.Add(0);
-	FATSippCycle Cycle;
-	InitCycle(Cycle, Net, {X, Y});
-	BookForGood(Cycle, 0, T[0]);
-	BookForGood(Cycle, 1, T[3]);
-	ATSipp::Run(Cycle);
-	const FATSippResult& First = Cycle.Results[0];
-	const FATSippResult& Second = Cycle.Results[1];
-	TestTrue(TEXT("the first train finds no way while the other stands in its stop"), First.bFailed);
-	TestEqual(TEXT("it stands where it may (kind 1: off every route that matters)"), First.StandKind, 1);
-	TestEqual(TEXT("it drives on to the end of the track before the other's platform"), First.StandStep, 2);
-	TestFalse(TEXT("the other then has a way to its stop"), Second.bFailed);
+	{
+		// Cycle 1: each stands in its platform for good, ahead on the other's route.
+		FATSippTrain X = StandingTrain(Net, Exits({0, 1, 2, 3}));
+		X.First.Add(1);
+		X.HeldBy = 1;
+		X.HeldAt = Held(1.f + 400.f + 119.f);
+		X.WaitsFor.Add(1);
+		Y.HeldAt = Held(1.f + 400.f + 119.f);
+		FATSippCycle Cycle;
+		InitCycle(Cycle, Net, {X, Y});
+		BookForGood(Cycle, 0, T[0]);
+		BookForGood(Cycle, 1, T[3]);
+		ATSipp::Run(Cycle);
+		const FATSippResult& First = Cycle.Results[0];
+		TestTrue(TEXT("the first train finds no way while the other stands in its stop"), First.bFailed);
+		TestEqual(TEXT("it stands where it may (kind 1: off every route that matters)"), First.StandKind, 1);
+		TestEqual(TEXT("it drives on to the end of the track before the other's platform"), First.StandStep, 2);
+	}
+	{
+		// Cycle 2: the first stands at the end of T2; the other is held up only behind it.
+		FATSippTrain X = StandingTrain(Net, Exits({2, 3}));
+		X.First.Add(1);
+		X.HeldBy = 1;
+		X.HeldAt = Held(1.f + 119.f);
+		X.WaitsFor.Add(1);
+		Y.HeldAt = Held(1.f + 800.f + 119.f);
+		FATSippCycle Cycle;
+		InitCycle(Cycle, Net, {X, Y});
+		BookForGood(Cycle, 0, T[2]);
+		BookForGood(Cycle, 1, T[3]);
+		ATSipp::Run(Cycle);
+		TestEqual(TEXT("the first stays where it stands (off the other's route)"), Cycle.Results[0].StandKind, 1);
+		TestFalse(TEXT("the other now has a way to its stop"), Cycle.Results[1].bFailed);
+	}
 	return true;
 }
 

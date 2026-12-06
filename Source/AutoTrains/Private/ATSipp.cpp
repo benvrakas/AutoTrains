@@ -766,6 +766,32 @@ namespace
 			}
 		}
 
+		// Calls Func for every track the body standing at stopped state Index is on: the tracks entered on the plan, and at
+		// the start the track its front is on (state 0 enters nothing), plus what its tail holds behind the route.
+		template <typename TFunc>
+		void ForEachBodyTrack(int32 Index, TFunc&& Func) const
+		{
+			const float Pos = States[Index].Pos;
+			ForEachOpen(Index, Pos, [&](const FOpenResource& Open)
+			{
+				if (Open.Resource < Graph.Length.Num())
+				{
+					Func(Open.Resource);
+				}
+			});
+			if (Index == 0 && Route && Route->Num() > 0 && Graph.TrackOf.IsValidIndex((*Route)[0]))
+			{
+				Func(Graph.TrackOf[(*Route)[0]]);
+			}
+			for (const FATSippPass& Pass : Train.Tail)
+			{
+				if (Pass.Resource < Graph.Length.Num() && Pass.ClearAt > Pos)
+				{
+					Func(Pass.Resource);
+				}
+			}
+		}
+
 		// Whether the train stands now with its whole body clear of every switch's fouling zone and crossing zone.
 		bool StandsClear() const
 		{
@@ -801,9 +827,9 @@ namespace
 		{
 			const int32 Last = Route && Route->Num() > 0 ? Route->Last() : INDEX_NONE;
 			int32 Owner = INDEX_NONE;
-			ForEachOpen(Index, States[Index].Pos, [&](const FOpenResource& Open)
+			ForEachBodyTrack(Index, [&](int32 Track)
 			{
-				const TArray<int32>* Owners = Owner == INDEX_NONE && Open.Resource < Graph.Length.Num() ? Cycle.RouteOn.Find(Open.Resource) : nullptr;
+				const TArray<int32>* Owners = Owner == INDEX_NONE ? Cycle.RouteOn.Find(Track) : nullptr;
 				if (!Owners)
 				{
 					return;
@@ -830,9 +856,9 @@ namespace
 			{
 				return Owner;
 			}
-			ForEachOpen(Index, States[Index].Pos, [&](const FOpenResource& Open)
+			ForEachBodyTrack(Index, [&](int32 Track)
 			{
-				const TArray<int32>* OnIt = Owner == INDEX_NONE && Open.Resource < Graph.Length.Num() ? Cycle.RouteOn.Find(Open.Resource) : nullptr;
+				const TArray<int32>* OnIt = Owner == INDEX_NONE ? Cycle.RouteOn.Find(Track) : nullptr;
 				if (!OnIt)
 				{
 					return;
@@ -840,7 +866,7 @@ namespace
 				for (const int32 Each : *OnIt)
 				{
 					const TArray<int32>& Its = Cycle.Trains[Each].Route;
-					const bool bItsFront = Train.First.Contains(Each) && Its.Num() > 0 && Graph.TrackOf.IsValidIndex(Its[0]) && Graph.TrackOf[Its[0]] == Open.Resource;
+					const bool bItsFront = Train.First.Contains(Each) && Its.Num() > 0 && Graph.TrackOf.IsValidIndex(Its[0]) && Graph.TrackOf[Its[0]] == Track;
 					if (Each != Slot && Owners.Contains(Each) && !bItsFront)
 					{
 						Owner = Each;

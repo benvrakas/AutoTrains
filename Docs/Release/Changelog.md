@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.1 (beta)
+
+- **New setting: Unjam when the world loads** (off by default). Runs `/at unjam` once each time the save loads: for a
+  minute, every train that is held up drives on through the trains in its way. Meant for a save that was left in a
+  jam, for example on a server that restarts on a schedule.
+
 ## 3.0.0 (beta)
 
 - **New: one rule decides where a train that can't get on may wait, replacing several older rules.** A train

@@ -107,6 +107,8 @@ namespace
 	constexpr float FleetDefaultCruise = 3333.f;
 	constexpr float FleetDefaultAccel = 40.f;
 	constexpr float MinPlanAcceleration = 10.f;
+	// How long the Unjam when the world loads window lasts, as /at unjam with no time. [s]
+	constexpr float UnjamAtStartSeconds = 60.f;
 	// Hill help: starts below this speed when the slope's pull is over this share of its traction and it wants to go
 	// this much faster; gives this much more traction than the pull; ends once the pull is under this share. [cm/s]
 	constexpr float HillHelpSpeed = 417.f;
@@ -524,6 +526,15 @@ void AATTrafficSubsystem::UpdateTraffic(float DeltaSeconds)
 		if (!Seen.Contains(It.Key()))
 		{
 			It.RemoveCurrent();
+		}
+	}
+	// Unjam at start: once per world, at the first update that sees its trains.
+	if (!mStartChecked && mTrains.Num() > 0)
+	{
+		mStartChecked = true;
+		if (mSettings.bUnjamAtStart)
+		{
+			UnjamAll(UnjamAtStartSeconds, TEXT("Unjam when the world loads"));
 		}
 	}
 	// The /at unjam window: every train phases through every other while it lasts.
@@ -1484,11 +1495,11 @@ void AATTrafficSubsystem::GhostThrough(const TArray<const FATTrafficTrain*>& Cha
 	WriteFault(Fault);
 }
 
-FString AATTrafficSubsystem::UnjamAll(float Seconds)
+FString AATTrafficSubsystem::UnjamAll(float Seconds, const TCHAR* Why)
 {
 	const double Now = GetWorld()->GetTimeSeconds();
 	mUnjamUntil = Now + Seconds;
-	UE_LOG(LogAutoTrains, Warning, TEXT("traffic: UNJAM for %.0f s: every train phases through every other, and trains held up pass through what is in their way (/at unjam)"), Seconds);
+	UE_LOG(LogAutoTrains, Warning, TEXT("traffic: UNJAM for %.0f s: every train phases through every other, and trains held up pass through what is in their way (%s)"), Seconds, Why);
 	UpdateUnjam(Now);
 	return FString::Printf(TEXT("Auto Trains: for %.0f s every train passes through every other, and any train held up drives on through what is in its way. Moving trains keep their plans and their distance."), Seconds);
 }

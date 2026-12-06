@@ -14,6 +14,8 @@ struct FATSettings
 	// Trains deadlocked for GhostAfterSeconds pass through each other to clear the jam (a beta safeguard).
 	bool bGhostDeadlocks = true;
 	float GhostAfterSeconds = 60.f;
+	// Once a world has loaded, runs /at unjam (UnjamAtStartSeconds) as soon as its trains are first read.
+	bool bUnjamAtStart = false;
 	// A train too slow to climb the slope under it gets extra traction until it can (ATTuning::HillHelpMax).
 	bool bHillHelp = true;
 	// Writes every train's waits, departures, acceleration and braking to FactoryGame.log, and telemetry to a CSV file.
@@ -50,6 +52,7 @@ public:
 	static const FString ReroutingKey;
 	static const FString PhaseThroughKey;
 	static const FString GhostDeadlocksKey;
+	static const FString UnjamAtStartKey;
 	static const FString HillHelpKey;
 	static const FString DetailedLogKey;
 

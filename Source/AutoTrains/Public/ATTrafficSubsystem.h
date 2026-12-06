@@ -368,6 +368,8 @@ public:
 	// The /at unjam window: until when it lasts (world seconds, -1 none), and the trains held up in it start passing.
 	double mUnjamUntil = -1.0;
 	void UpdateUnjam(double Now);
+	// Whether this world's first traffic update with trains has run (the Unjam at start setting acts on it once).
+	bool mStartChecked = false;
 
 	// One line on a train that stands: how it is driven, the game's self-driving error, docked, timetable and next stop,
 	// the game's path, its route and plan, what holds it and what it waits for.
@@ -377,8 +379,9 @@ public:
 
 	// /at unjam: for Seconds every train phases through every other, and every self-driving train held up in that time
 	// (waiting for a train, held where it stands, or with a plan that finds no way) passes through what is in its way until
-	// the window ends; moving trains drive by their plans as ever. Returns the chat line.
-	FString UnjamAll(float Seconds);
+	// the window ends; moving trains drive by their plans as ever. Why names what started it in the log. Returns the chat
+	// line.
+	FString UnjamAll(float Seconds, const TCHAR* Why = TEXT("/at unjam"));
 
 
 	// Returns true if trains should pass through each other instead of colliding (traffic control and the setting on).

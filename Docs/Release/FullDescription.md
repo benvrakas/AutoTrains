@@ -171,6 +171,7 @@ alone.
 | **Trains pass through each other** | On | While traffic control is on, trains that touch pass through each other instead of crashing. A misjudged gap then only looks like a clip. |
 | **Clear deadlocks by passing through (beta)** | On | A safeguard while the mod is in beta: when trains have waited for each other in a circle for the set time, one of them drives on through the others until it is clear of the jam. Each case is written to the log and to `faults.log` so it can be reported. |
 | **Pass through a deadlock after (seconds)** | 60 | How long trains stay deadlocked, 10 to 600 s, before one passes through the others. |
+| **Unjam when the world loads** | Off | Runs `/at unjam` once each time the save loads: for a minute, every train that is held up drives on through the trains in its way. For a save that was left in a jam, for example on a server that restarts on a schedule. |
 | **Safety margin (seconds)** | 0 | Time, 0 to 10 s, kept between two trains using the same track or switch. 0 lets a train in as soon as the one before it has cleared; raise it if trains clip each other. |
 | **Reroute: minimum time saved (seconds)** | 30 | A train only takes another route if it gets there at least this much sooner. Higher keeps trains on their usual route. |
 | **Lookahead (m)** | 100 | Track a train is given past its braking distance. More lets trains run faster towards traffic; less keeps track free for others. |

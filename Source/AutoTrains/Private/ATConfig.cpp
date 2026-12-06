@@ -15,6 +15,7 @@ const FString UATConfig::TrafficControlKey = TEXT("TrafficControl");
 const FString UATConfig::ReroutingKey = TEXT("Rerouting");
 const FString UATConfig::PhaseThroughKey = TEXT("PhaseThrough");
 const FString UATConfig::GhostDeadlocksKey = TEXT("GhostDeadlocks");
+const FString UATConfig::UnjamAtStartKey = TEXT("UnjamAtStart");
 const FString UATConfig::HillHelpKey = TEXT("HillHelp");
 const FString UATConfig::DetailedLogKey = TEXT("DetailedLog");
 
@@ -142,6 +143,9 @@ UATConfig::UATConfig()
 	AddBool(GhostDeadlocksKey, TEXT("GhostDeadlocks"), LOCTEXT("GhostDeadlocks", "Clear deadlocks by passing through (beta)"),
 		LOCTEXT("GhostDeadlocksTip", "A safeguard while Auto Trains is in beta: when trains have been stuck waiting for each other in a circle for the set time, one of them drives on through the others until it is clear of the jam. Each case is written to the log and to FactoryGame/Saved/AutoTrains/faults.log so it can be reported."),
 		Defaults.bGhostDeadlocks);
+	AddBool(UnjamAtStartKey, TEXT("UnjamAtStart"), LOCTEXT("UnjamAtStart", "Unjam when the world loads"),
+		LOCTEXT("UnjamAtStartTip", "Runs /at unjam once each time the save loads: for a minute, every train that is held up drives on through the trains in its way. For a save that was left in a jam, for example on a server that restarts on a schedule. Each run is written to the log."),
+		Defaults.bUnjamAtStart);
 	AddBool(HillHelpKey, TEXT("HillHelp"), LOCTEXT("HillHelp", "Help stalled trains up hills"),
 		LOCTEXT("HillHelpTip", "A train that has slowed down on a climb too steep for its locomotives to get going again gets extra traction, up to four times its own, until it is moving and the slope under it is one it can manage. Trains are planned not to wait on such climbs; this is for when one has to anyway."),
 		Defaults.bHillHelp);
@@ -371,6 +375,7 @@ bool UATConfig::Read(const UObject* WorldContext, FATSettings& OutSettings)
 	OutSettings.bRerouting = ReadBool(Root, ReroutingKey, Defaults.bRerouting);
 	OutSettings.bPhaseThrough = ReadBool(Root, PhaseThroughKey, Defaults.bPhaseThrough);
 	OutSettings.bGhostDeadlocks = ReadBool(Root, GhostDeadlocksKey, Defaults.bGhostDeadlocks);
+	OutSettings.bUnjamAtStart = ReadBool(Root, UnjamAtStartKey, Defaults.bUnjamAtStart);
 	OutSettings.bHillHelp = ReadBool(Root, HillHelpKey, Defaults.bHillHelp);
 	OutSettings.bDetailedLog = ReadBool(Root, DetailedLogKey, Defaults.bDetailedLog);
 	for (const FNumberSetting& Setting : GetNumberSettings())

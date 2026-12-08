@@ -376,6 +376,8 @@ namespace
 		// counted on clearing it at top speed, so the window is found too late to wait for it there.
 		void NoteWindowAfter(int32 Index, double Leave, const FOpenResource& Open)
 		{
+			TraceNote(Train.bStanding ? TEXT("window after: start/hi") : TEXT("window after, not standing: start/hi"), Index, Open.Resource, Cycle.Now + Open.StartAt / 100.f,
+				Open.Gap.ClearHi);
 			if (!Train.bStanding || Open.StartAt <= 0.f || IsNever(Open.Gap.ClearHi) || Open.Gap.HiBy == INDEX_NONE)
 			{
 				return;
@@ -393,6 +395,7 @@ namespace
 				return;
 			}
 			const double Entered = Open.StartAt <= States[Index].Pos ? TimeAtState(Index, Open.StartAt) : Leave;
+			TraceNote(TEXT("window after: entered/retry"), Index, Open.Resource, Entered, Retry);
 			if (Retry > Entered)
 			{
 				NoteLater(Index, Leave, Retry - Entered + 1e-3);

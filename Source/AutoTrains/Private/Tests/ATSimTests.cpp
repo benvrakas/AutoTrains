@@ -801,8 +801,17 @@ namespace ATSim
 				if (Result.bFailed && !Train.Plan.bFailed)
 				{
 					++Train.PlanFailures;
-					Log(FString::Printf(TEXT("%s: plan failed, stands at step %d (kind %d), blocked by %s"), *Train.Name, Result.StandStep, Result.StandKind,
-						SlotTrain.IsValidIndex(Result.BlockedBy) ? *Trains[SlotTrain[Result.BlockedBy]].Name : TEXT("?")));
+					FString Passes;
+					for (const FATSippPass& Pass : Result.Passes)
+					{
+						Passes += FString::Printf(TEXT(" %s[%.0f..%.0f m, %.0f..%s s]"), *ResourceName(Pass.Resource), Pass.EnterAt / 100.f, Pass.ClearAt / 100.f, Pass.Enter - Now,
+							Pass.Clear >= ATSippNever ? TEXT("never") : *FString::Printf(TEXT("%.0f"), Pass.Clear - Now));
+					}
+					Log(FString::Printf(TEXT("%s: plan failed (front %s, %.1f m to its end), stands at step %d (kind %d), blocked by %s at %s; search blocked by %s at %s; passes:%s"),
+						*Train.Name, *Net.Names[Net.TrackOf(Train.Body.Exits.Last())], Train.Body.FrontToEnd / 100.f, Result.StandStep, Result.StandKind,
+						SlotTrain.IsValidIndex(Result.BlockedBy) ? *Trains[SlotTrain[Result.BlockedBy]].Name : TEXT("?"), *ResourceName(Result.BlockedAt),
+						SlotTrain.IsValidIndex(Result.SearchBlockedBy) ? *Trains[SlotTrain[Result.SearchBlockedBy]].Name : TEXT("-"), *ResourceName(Result.SearchBlockedAt), *Passes));
+					LogBookings(*Cycle, SlotTrain);
 				}
 				Train.Plan = Result;
 				Train.PlanAt = Now;
@@ -814,6 +823,33 @@ namespace ATSim
 					Log(FString::Printf(TEXT("%s rerouted"), *Train.Name));
 				}
 				Train.PlanRoute = Result.Route.Num() > 0 ? Result.Route : Cycle->Trains[Slot].Route;
+			}
+		}
+
+		FString ResourceName(int32 Resource) const
+		{
+			if (Resource == INDEX_NONE)
+			{
+				return TEXT("-");
+			}
+			return Net.Graph->Length.IsValidIndex(Resource) ? Net.Names[Resource] : FString::Printf(TEXT("switch%d"), Resource - Net.Graph->Length.Num());
+		}
+
+		void LogBookings(const FATSippCycle& Cycle, const TArray<int32>& SlotTrain)
+		{
+			for (int32 Resource = 0; Resource < Cycle.Table.ByResource.Num(); ++Resource)
+			{
+				FString Line;
+				for (const FATSippBooking& Booking : Cycle.Table.ByResource[Resource])
+				{
+					Line += FString::Printf(TEXT(" %s %.0f..%s%s%s%s"), SlotTrain.IsValidIndex(Booking.Owner) ? *Trains[SlotTrain[Booking.Owner]].Name : TEXT("?"), Booking.Enter - Now,
+						Booking.Clear >= ATSippNever ? TEXT("never") : *FString::Printf(TEXT("%.0f"), Booking.Clear - Now), Booking.bLocked ? TEXT(" locked") : TEXT(""),
+						Booking.bHeld ? TEXT(" held") : TEXT(""), Booking.bCommitted ? TEXT(" committed") : TEXT(""));
+				}
+				if (!Line.IsEmpty())
+				{
+					Log(FString::Printf(TEXT("    booked %s:%s"), *ResourceName(Resource), *Line));
+				}
 			}
 		}
 

@@ -805,6 +805,17 @@ namespace ATSim
 						Train.WaitsFor.AddUnique(SlotTrain[Other]);
 					}
 				}
+				if (Train.Phase == EPhase::Docked && Now < 30.0)
+				{
+					Log(FString::Printf(TEXT("%s docked plan: %s%s, wait step %d until %+.1f s for %s, arrival %+.1f s, blocked by %s at %s, kind %d"), *Train.Name,
+						Result.bPlanned ? TEXT("planned") : TEXT("not planned"), Result.bFailed ? TEXT(" FAILED") : TEXT(""), Result.WaitStep, Result.WaitUntil - Now,
+						SlotTrain.IsValidIndex(Result.WaitFor) ? *Trains[SlotTrain[Result.WaitFor]].Name : TEXT("-"), Result.Arrival - Now,
+						SlotTrain.IsValidIndex(Result.BlockedBy) ? *Trains[SlotTrain[Result.BlockedBy]].Name : TEXT("-"), *ResourceName(Result.BlockedAt), Result.StandKind));
+					for (const FString& Line : Result.Trace)
+					{
+						Log(TEXT("    trace ") + Line);
+					}
+				}
 				if (Train.Phase != EPhase::Moving || !Result.bPlanned)
 				{
 					continue;

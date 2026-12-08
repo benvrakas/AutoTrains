@@ -225,6 +225,10 @@ namespace ATSim
 		double DwellMin = 0.0;
 		double DwellMax = 0.0;
 		FRandomStream Rand{1234};
+		// Every plan of this train between these times goes into the events, with its passes. [s]
+		int32 DebugTrain = INDEX_NONE;
+		double DebugFrom = 0.0;
+		double DebugTo = 0.0;
 		TArray<FString> Events;
 		FString Timeline;
 		int32 Collisions = 0;
@@ -909,8 +913,19 @@ namespace ATSim
 						Log(TEXT("    trace ") + Line);
 					}
 				}
-				if (Now < 30.0)
+				if (Now < 30.0 || (SlotTrain[Slot] == DebugTrain && Now >= DebugFrom && Now <= DebugTo))
 				{
+					if (SlotTrain[Slot] == DebugTrain)
+					{
+						FString Passes;
+						for (const FATSippPass& Pass : Result.Passes)
+						{
+							Passes += FString::Printf(TEXT(" %s[step %d, %.1f..%.1f m, %+.1f..%s s]"), *ResourceName(Pass.Resource), Pass.Step, Pass.EnterAt / 100.f, Pass.ClearAt / 100.f,
+								Pass.Enter - Now, Pass.Clear >= ATSippNever ? TEXT("never") : *FString::Printf(TEXT("%+.1f"), Pass.Clear - Now));
+						}
+						Log(FString::Printf(TEXT("%s debug: front %s %.1f m to end, limit passes:%s"), *Train.Name, *Net.Names[Net.TrackOf(Train.Body.Exits.Last())],
+							Train.Body.FrontToEnd / 100.f, *Passes));
+					}
 					Log(FString::Printf(TEXT("%s plan: speed %.1f m/s%s, %s, wait step %d until %+.1f s (short %.1f m) for %s, arrival %+.1f s"), *Train.Name, Train.Speed / 100.f,
 						Cycle->Trains[Slot].bStanding ? TEXT(" standing") : TEXT(""), Result.bFailed ? TEXT("FAILED") : TEXT("ok"), Result.WaitStep, Result.WaitUntil - Now,
 						Result.WaitShort / 100.f, SlotTrain.IsValidIndex(Result.WaitFor) ? *Trains[SlotTrain[Result.WaitFor]].Name : TEXT("-"), Result.Arrival - Now));
@@ -1616,6 +1631,9 @@ bool FATSimLoops::RunTest(const FString& Parameters)
 	FFreeSlot Free;
 	Free.Groups = {West, East};
 	World.Dispatch = Free;
+	World.DebugTrain = 1;
+	World.DebugFrom = 850.0;
+	World.DebugTo = 900.0;
 	return Finish(*this, World, TEXT("PassingLoops.FiveTrains"), 7200.0, 6);
 }
 

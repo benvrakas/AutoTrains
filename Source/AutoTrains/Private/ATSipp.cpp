@@ -884,7 +884,16 @@ namespace
 		EStandRefusal StandRefusal(int32 Index, int32& OutOwner) const
 		{
 			const FState& State = States[Index];
-			if (IsOnJunction(Index))
+			// Never on a crossing zone; on a switch only in nobody's way: no other train's route over the tracks its body
+			// stands on, and nobody booked there (below) (Docs/Debugging.md, "3.2.0").
+			bool bOnJoint = false;
+			bool bOnCrossing = false;
+			ForEachOpen(Index, State.Pos, [&](const FOpenResource& Open)
+			{
+				bOnJoint = bOnJoint || Graph.IsJoint(Open.Resource);
+				bOnCrossing = bOnCrossing || (Open.Resource >= Graph.Length.Num() && !Graph.IsJoint(Open.Resource));
+			});
+			if (bOnCrossing || (bOnJoint && OnRouteOf(Index) != INDEX_NONE))
 			{
 				return EStandRefusal::Junction;
 			}

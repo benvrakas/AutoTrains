@@ -1202,6 +1202,11 @@ GroupClear and FindPhysicalHold held it before the first switch, on the main lin
   `FindJunctionBlocker` with `OutStandAt` returns no blocker: `GroupClear` gives the group up to the stand point, and
   `FindPhysicalHold` holds the train only once it stands within `Close` of it. Only the first train in the way counts
   (no moving leaders followed before it).
+- The planner agrees: `StandRefusal` (ATSipp.cpp) refused every stand on a switch or crossing zone. A stand on a
+  switch's fouling zone is now refused only if another train's route runs over a track the body stands on
+  (`OnRouteOf`, trains going to the same goal excepted) or another train has it booked; crossing zones are still
+  refused. The stand ranking already prefers a stop in nobody's way, so the queue behind the docked train (on the
+  station's approach) now beats a stop on the main line.
 - The trade: a switch it stands on is closed to others until it moves on; a train planned over it later plans round
   the standing booking. Before, the main line was closed instead.
 - `IsUndriven` and `IsIdle` skip trains with a vehicle on a platform track (`GetIsOwnedByPlatform`): a train standing

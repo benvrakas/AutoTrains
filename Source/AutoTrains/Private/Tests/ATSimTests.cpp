@@ -1037,7 +1037,10 @@ namespace ATSim
 				// Moving: as far as its plan has it by now, its waits and failed stands, the bodies and fouled switches
 				// ahead, and its speed.
 				const float Done = static_cast<float>(Train.Odometer - Train.PlanOdometer);
-				float Limit = Train.PlanAt >= 0.0 ? PlanTarget(Train, Now + StepSeconds) - Done : 0.f;
+				const float Target = Train.PlanAt >= 0.0 ? PlanTarget(Train, Now + StepSeconds) - Done : 0.f;
+				// Where it must stop (waits, stands, the goal, bodies, switch zones), braked for; Target is only how far the plan
+				// has it by the end of this step.
+				float Limit = MAX_flt;
 				// A wait still ahead (step -1, which is also INDEX_NONE, is where it stands now).
 				if (Train.PlanAt >= 0.0 && Train.Plan.bWaits && Train.Plan.WaitUntil > Now)
 				{
@@ -1063,18 +1066,24 @@ namespace ATSim
 						}
 					}
 				}
-				const float Fouled = FouledJointAhead(Index, FMath::Max(Limit, 0.f) + 1.f);
+				// Switch zones matter within the distance the train needs to stop after this step.
+				const float Dt = static_cast<float>(StepSeconds);
+				const float Faster = FMath::Min(Train.Speed + Train.Accel * Dt, Train.Cruise);
+				const float Reach = FMath::Min(FMath::Max(Limit, 0.f), Faster * Dt + Faster * Faster / (2.f * Train.Brake)) + 100.f;
+				const float Fouled = FouledJointAhead(Index, Reach);
 				if (Fouled >= 0.f)
 				{
 					Limit = FMath::Min(Limit, Fouled - 100.f);
 				}
-				const float Gate = JunctionGate(Index, FMath::Max(Limit, 0.f) + 1.f);
+				const float Gate = JunctionGate(Index, Reach);
 				if (Gate >= 0.f)
 				{
 					Limit = FMath::Min(Limit, Gate - 100.f);
 				}
-				const float Max = FMath::Min(Train.Speed + Train.Accel * StepSeconds, Train.Cruise) * StepSeconds;
-				const float Move = FMath::Clamp(Limit, 0.f, Max);
+				// Braking: the speed from which the train still stops within Limit after this step (v dt + v^2 / 2b <= Limit).
+				const float StopSpeed = Limit > 0.f ? Train.Brake * (FMath::Sqrt(Dt * Dt + 2.f * Limit / Train.Brake) - Dt) : 0.f;
+				const float Max = FMath::Min3(Train.Speed + Train.Accel * Dt, Train.Cruise, StopSpeed) * Dt;
+				const float Move = FMath::Clamp(FMath::Min(Limit, Target), 0.f, Max);
 				Train.Speed = Move / StepSeconds;
 				if (Move > 1.f)
 				{

@@ -22,13 +22,16 @@ trace of why, the bookings at the time), and a timeline every 10 s.
 - **Driving** (`Step`): a train goes as far as its plan lets it (up to the first resource it isn't due to enter yet, its
   wait, its stand if the plan failed), never into another train's body or a switch zone another body is in, and enters
   a switch zone only when no other train is on its way up to where its body stands clear (the grant's `GroupClear`),
-  except one ahead the same way. Braking is instant; speed is capped by acceleration and cruise.
+  except one ahead the same way. Speed is capped by acceleration, cruise and braking: a train slows so that it can stop
+  where it must (its wait or stand, its goal, a body or a switch zone it may not enter within braking reach), as
+  the game brakes for the plan's stop.
 - **Dispatch**: fixed timetables (`TimeTableNext`), or free-slot dispatch (`FFreeSlot`): a train goes to a station of
   the next terminus group that no train stands at or heads for, the one that docked earliest first. Optional random
   stays and holds (a train kept docked with no next stop, as Smart Trains keeps one at its consumer).
 
 A scenario fails on a collision, on a moving train without progress for 600 s (a stall), or on a train with fewer legs
-than asked.
+than asked, or after 240 s of real time. Only the first 100 failed plans of a scenario are logged with bookings and
+the planner's trace.
 
 ## Scenarios
 

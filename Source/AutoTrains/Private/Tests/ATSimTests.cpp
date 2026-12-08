@@ -1682,6 +1682,9 @@ bool FATSimWyeFive::RunTest(const FString& Parameters)
 {
 	FWorld World;
 	WyeWorld(World, 5);
+	World.DebugTrains = {0, 2};
+	World.DebugFrom = 195.0;
+	World.DebugTo = 265.0;
 	return Finish(*this, World, TEXT("Wye.FiveTrains"), 7200.0, 6);
 }
 

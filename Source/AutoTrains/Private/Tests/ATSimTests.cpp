@@ -756,8 +756,18 @@ namespace ATSim
 					Cycle->Table.Add(Each.Resource, Copy);
 				}
 			}
+			if (Now < 3.0)
+			{
+				Log(TEXT("bookings before the cycle:"));
+				LogBookings(*Cycle, SlotTrain);
+			}
 			const double Begin = FPlatformTime::Seconds();
 			ATSipp::Run(*Cycle);
+			if (Now < 3.0)
+			{
+				Log(TEXT("bookings after the cycle:"));
+				LogBookings(*Cycle, SlotTrain);
+			}
 			PlanMs += (FPlatformTime::Seconds() - Begin) * 1000.0;
 			++Cycles;
 			Kept.Reset();

@@ -77,6 +77,21 @@ namespace
 		return Distance <= ToTop ? FMath::Sqrt(2.f * Distance / Accel) : Top / Accel + (Distance - ToTop) / Top;
 	}
 
+	// Time over Distance from speed From, speeding up at Accel towards Top. [s]
+	double TimeFrom(float From, float Distance, float Top, float Accel)
+	{
+		if (Distance <= 0.f)
+		{
+			return 0.0;
+		}
+		if (From >= Top)
+		{
+			return Distance / Top;
+		}
+		const float ToTop = (FMath::Square(Top) - FMath::Square(From)) / (2.f * Accel);
+		return Distance <= ToTop ? (FMath::Sqrt(FMath::Square(From) + 2.f * Accel * Distance) - From) / Accel : (Top - From) / Accel + (Distance - ToTop) / Top;
+	}
+
 	// The fastest motion over Length from speed From to speed To: speeding up at Accel towards Top, then braking at
 	// Brake. [cm] [cm/s] [cm/s^2]
 	struct FEdge
@@ -1511,12 +1526,15 @@ namespace
 				}
 				if (bFits)
 				{
-					// Tails clearing on this move keep to their windows; ones clearing later still can. The booking in the way
-					// is noted.
+					// Tails clearing on this move keep to their windows; ones clearing later still can, at the soonest it could
+					// get there speeding up from the speed the move ends at (until 3.3.0 at top speed: a train pulling out of a
+					// platform was planned through a switch it couldn't clear in time, and found out only once moving). The
+					// booking in the way is noted.
 					bool bHopeless = false;
 					auto Check = [&](const FOpenResource& Open)
 					{
-						const double Clear = Open.ClearAt <= To ? Leave + Edge.TimeTo(Open.ClearAt - State.Pos) : Leave + Edge.TimeTo(Distance) + (Open.ClearAt - To) / Top;
+						const double Clear = Open.ClearAt <= To ? Leave + Edge.TimeTo(Open.ClearAt - State.Pos)
+							: Leave + Edge.TimeTo(Distance) + TimeFrom(Edge.To, Open.ClearAt - To, Top, Accel);
 						if (Clear > Open.Gap.ClearHi)
 						{
 							TraceNote(TEXT("tail clears too late: clear/latest"), Index, Open.Resource, Clear, Open.Gap.ClearHi);

@@ -915,7 +915,7 @@ namespace ATSim
 					Log(FString::Printf(TEXT("    search: %d states, rejected motion %d tail %d stay %d climb %d junction %d, refused waits junction %d booked %d, out of room %d"),
 						Result.States, Result.RejectedMotion, Result.RejectedTail, Result.RejectedStay, Result.RejectedClimb, Result.RejectedJunction,
 						Result.SearchRefusedJunction, Result.SearchRefusedBooked, Result.bOutOfRoom ? 1 : 0));
-					if (DetailedFailures++ < DetailedFailureLimit)
+					if (DetailedFailures++ < DetailedFailureLimit || (DebugTrains.Contains(SlotTrain[Slot]) && Now >= DebugFrom && Now <= DebugTo))
 					{
 						LogBookings(*Cycle, SlotTrain);
 						for (const FString& Line : Result.Trace)

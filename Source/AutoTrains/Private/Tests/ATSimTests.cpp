@@ -1573,7 +1573,7 @@ bool FATSimLadder::RunTest(const FString& Parameters)
 	FFreeSlot Free;
 	Free.Groups = {West, East};
 	World.Dispatch = Free;
-	return Finish(*this, World, TEXT("Ladder.NineTrains"), 7200.0, 4);
+	return Finish(*this, World, TEXT("Ladder.NineTrains"), 7200.0, 8);
 }
 
 // The water ring with stays of 10 to 120 s, four hours.
@@ -1716,20 +1716,17 @@ bool FATSimWyeFive::RunTest(const FString& Parameters)
 {
 	FWorld World;
 	WyeWorld(World, 5);
-	World.DebugTrains = {3, 4};
-	World.DebugFrom = 1238.0;
-	World.DebugTo = 1260.0;
-	return Finish(*this, World, TEXT("Wye.FiveTrains"), 7200.0, 6);
+	return Finish(*this, World, TEXT("Wye.FiveTrains"), 7200.0, 20);
 }
 
 // Eight trains on nine stations of the wye: near saturation, with trains leaving towards each other on single-track
-// branches; reported, not yet required to flow (Docs/Simulations.md).
+// branches.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimWyeEight, "AutoTrains.Sim.Wye.EightTrains", SimTestFlags)
 bool FATSimWyeEight::RunTest(const FString& Parameters)
 {
 	FWorld World;
 	WyeWorld(World, 8);
-	return Finish(*this, World, TEXT("Wye.EightTrains"), 7200.0, 4, false);
+	return Finish(*this, World, TEXT("Wye.EightTrains"), 7200.0, 12);
 }
 
 // The nine-train ladder with stays of 10 to 120 s, four hours.

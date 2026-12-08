@@ -246,6 +246,40 @@ namespace
 			Brake = FMath::Max(Train.Brake, 1.f);
 			Top = FMath::Max3(Train.Cruise, Train.Speed, MinPassSpeed * 2.f);
 			ForcedReach = FMath::Square(Train.Speed) / (2.f * Brake);
+			// Trains standing on or holding part of its route, its goal included: they have to leave first, so their plans,
+			// moves not yet committed included, go first wherever they meet this train's way (Docs/Debugging.md, "3.3.0").
+			for (int32 Step = 0; Step < Train.Route.Num(); ++Step)
+			{
+				const int32 Node = Train.Route[Step];
+				if (!Graph.TrackOf.IsValidIndex(Node))
+				{
+					break;
+				}
+				const int32 Track = Graph.TrackOf[Node];
+				auto AddHolders = [this](int32 Resource)
+				{
+					if (!Table.ByResource.IsValidIndex(Resource))
+					{
+						return;
+					}
+					for (const FATSippBooking& Booking : Table.ByResource[Resource])
+					{
+						if (Booking.Owner != Slot && Booking.bLocked)
+						{
+							RouteHolders.Add(Booking.Owner);
+						}
+					}
+				};
+				AddHolders(Track);
+				if (Step + 1 < Train.Route.Num() && Graph.JointOf[Node] != INDEX_NONE)
+				{
+					AddHolders(Graph.JointResource(Graph.JointOf[Node]));
+				}
+				for (const FATSippZone& Zone : Graph.ZonesOf[Track])
+				{
+					AddHolders(Zone.Resource);
+				}
+			}
 		}
 
 		// Plans the train along Route (bLastIsGoal: its last step is the goal). With no way there it stands for good at the
@@ -692,7 +726,7 @@ namespace
 					}
 					continue;
 				}
-				const bool bFirst = Booking.bLocked || Train.First.Contains(Booking.Owner);
+				const bool bFirst = Booking.bLocked || Train.First.Contains(Booking.Owner) || RouteHolders.Contains(Booking.Owner);
 				// Held from its last grant: kept unless a train that goes first needs it.
 				if ((bHeld && !bFirst) || !InScope(Booking, bFirst))
 				{
@@ -2042,6 +2076,8 @@ namespace
 		const FATSippTable& Table;
 		const FATSippTrain& Train;
 		const int32 Slot;
+		// Trains on its route now (see the constructor).
+		TSet<int32> RouteHolders;
 		const double Headway;
 		float Accel = 1.f;
 		float Brake = 1.f;

@@ -690,6 +690,7 @@ namespace ATSim
 				Out.bFrontOnJunction = Out.bStanding && OnJunction(Train);
 				Out.Horizon = MAX_flt;
 				Out.GoalDwell = Dwell;
+				Out.bTrace = true;
 				FillBody(Train, Out);
 				for (const int32 Other : Train.WaitsFor)
 				{
@@ -815,6 +816,10 @@ namespace ATSim
 						Result.States, Result.RejectedMotion, Result.RejectedTail, Result.RejectedStay, Result.RejectedClimb, Result.RejectedJunction,
 						Result.SearchRefusedJunction, Result.SearchRefusedBooked, Result.bOutOfRoom ? 1 : 0));
 					LogBookings(*Cycle, SlotTrain);
+					for (const FString& Line : Result.Trace)
+					{
+						Log(TEXT("    trace ") + Line);
+					}
 				}
 				Train.Plan = Result;
 				Train.PlanAt = Now;

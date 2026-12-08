@@ -287,6 +287,7 @@ namespace
 			Out.RejectedStay = RejectedStay;
 			Out.RejectedClimb = RejectedClimb;
 			Out.RejectedJunction = RejectedJunction;
+			Out.Trace = Trace;
 		}
 
 		// The fastest way from where the train is, along its route up to step Commit, then over the whole network to the
@@ -1460,6 +1461,8 @@ namespace
 					if (!GapAt(News[New].Resource, News[New].Exit, News[New].Via, From, Gaps[New], Retry, By, bByRank, News[New].EnterAt <= ForcedReach, Group != INDEX_NONE))
 					{
 						NoteBlock(Index, By, News[New].Resource, bByRank, IsNever(Retry));
+						TraceNote(bOnMove ? (bCanWait ? TEXT("busy, wait: enter/retry") : TEXT("busy, no wait here: enter/retry")) : TEXT("busy, entered before the move: enter/retry"), Index,
+							News[New].Resource, From, Retry);
 						// Entered before the stop, or no waiting: no later departure helps here (a standing train may leave later).
 						if (!bOnMove || !bCanWait || IsNever(Retry) || bFixed)
 						{
@@ -1485,6 +1488,7 @@ namespace
 						const double Clear = Open.ClearAt <= To ? Leave + Edge.TimeTo(Open.ClearAt - State.Pos) : Leave + Edge.TimeTo(Distance) + (Open.ClearAt - To) / Top;
 						if (Clear > Open.Gap.ClearHi)
 						{
+							TraceNote(TEXT("tail clears too late: clear/latest"), Index, Open.Resource, Clear, Open.Gap.ClearHi);
 							bHopeless = true;
 							NoteBlock(Index, Open.Gap.HiBy, Open.Resource, Open.Gap.bHiByRank);
 						}
@@ -1552,6 +1556,7 @@ namespace
 				{
 					if (!bCanWait || Later <= Leave || IsNever(Later))
 					{
+						TraceNote(bCanWait ? TEXT("no later window: leave/later") : TEXT("may not wait here: leave/later"), Index, INDEX_NONE, Leave, Later);
 						if (!bCanWait && Later > Leave && !IsNever(Later))
 						{
 							NoteLater(Index, Leave, Later - Leave);
@@ -1566,6 +1571,7 @@ namespace
 				// No wait with the body across a junction, holding up the other line: it waits before the junction.
 				if (State.Step >= 0 && Leave > Earliest && IsOnJunction(Index))
 				{
+					TraceNote(TEXT("would wait on a junction: earliest/leave"), Index, INDEX_NONE, Earliest, Leave);
 					++RejectedJunction;
 					return;
 				}
@@ -1988,6 +1994,18 @@ namespace
 		// doesn't fit, or it would stall on a climb, for the log.
 		int32 RejectedMotion = 0;
 		int32 RejectedTail = 0;
+		// With Train.bTrace: why moves were left out, at most TraceLines.
+		TArray<FString> Trace;
+		static constexpr int32 TraceLines = 400;
+		void TraceNote(const TCHAR* What, int32 Index, int32 Resource, double A, double B)
+		{
+			if (Train.bTrace && Trace.Num() < TraceLines)
+			{
+				const FState& At = States[Index];
+				Trace.Add(FString::Printf(TEXT("state %d (step %d, pos %.0f m, arrive %+.1f s%s): %s resource %d, %.1f / %.1f"), Index, At.Step, At.Pos / 100.f,
+					At.Arrive - Cycle.Now, At.bStopped ? TEXT(", stopped") : TEXT(""), What, Resource, A - Cycle.Now, B - Cycle.Now));
+			}
+		}
 		int32 RejectedStay = 0;
 		int32 RejectedClimb = 0;
 		int32 RejectedJunction = 0;

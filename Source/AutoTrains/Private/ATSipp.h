@@ -187,6 +187,8 @@ struct FATSippTrain
 	double GoalDwell = 0.0;
 	// Only asked about: planned after every other train, never moved up before one.
 	bool bProbe = false;
+	// Tests only: the search notes why it left moves out (FATSippResult::Trace).
+	bool bTrace = false;
 	// The slots it waited for at the end of the last cycle (its plan's wait, what held up its failed plan, the train it
 	// queues behind or that holds it where it stands), for the wait chains (FATSippCycle::WaitsFor).
 	TArray<int32> WaitsFor;
@@ -260,6 +262,8 @@ struct FATSippResult
 	int32 RejectedStay = 0;
 	int32 RejectedClimb = 0;
 	int32 RejectedJunction = 0;
+	// With FATSippTrain::bTrace: the moves the search left out, and why.
+	TArray<FString> Trace;
 };
 
 // One planning cycle: every train in turn (Order, slot order unless a failure moved a train up) removes its own

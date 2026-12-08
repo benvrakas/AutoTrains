@@ -857,11 +857,7 @@ namespace ATSim
 					Train.LastProgress = Now;
 					if (Train.Goal == INDEX_NONE && Now >= Train.DwellEnd)
 					{
-						const int32 Next = Dispatch(*this, Index);
-						if (Next != INDEX_NONE && StartLeg(Index, Next))
-						{
-							Log(FString::Printf(TEXT("%s at %s: next %s"), *Train.Name, *Stations[Train.At].Name, *Stations[Next].Name));
-						}
+						TryDispatch(Index);
 					}
 					if (Train.Goal != INDEX_NONE && Now >= Train.DwellEnd)
 					{
@@ -991,6 +987,18 @@ namespace ATSim
 			Train.DwellEnd = Now + Dwell;
 			Train.PlanAt = -1.0;
 			Train.Plan = FATSippResult();
+			// Its next stop as soon as it docks, as Auto Trains reads it from the timetable (PredictDeparture).
+			TryDispatch(Index);
+		}
+
+		void TryDispatch(int32 Index)
+		{
+			FTrain& Train = Trains[Index];
+			const int32 Next = Dispatch ? Dispatch(*this, Index) : INDEX_NONE;
+			if (Next != INDEX_NONE && StartLeg(Index, Next))
+			{
+				Log(FString::Printf(TEXT("%s at %s: next %s"), *Train.Name, *Stations[Train.At].Name, *Stations[Next].Name));
+			}
 		}
 
 		void CheckCollisions()
@@ -1066,6 +1074,13 @@ namespace ATSim
 		void Run(double Seconds, double TimelineEvery = 10.0)
 		{
 			const double End = Now + Seconds;
+			for (int32 Index = 0; Index < Trains.Num(); ++Index)
+			{
+				if (Trains[Index].Phase == EPhase::Docked && Trains[Index].Goal == INDEX_NONE)
+				{
+					TryDispatch(Index);
+				}
+			}
 			double NextCycle = Now;
 			double NextLine = Now;
 			while (Now < End)

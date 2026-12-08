@@ -371,6 +371,34 @@ namespace
 			return States[At].Leave;
 		}
 
+		// A resource entered on the plan that the tail can't clear before the booking ending its window: a standing train may
+		// leave so much later that it enters it after that booking (Docs/Debugging.md, "3.3.0"). The move that entered it
+		// counted on clearing it at top speed, so the window is found too late to wait for it there.
+		void NoteWindowAfter(int32 Index, double Leave, const FOpenResource& Open)
+		{
+			if (!Train.bStanding || Open.StartAt <= 0.f || IsNever(Open.Gap.ClearHi) || Open.Gap.HiBy == INDEX_NONE)
+			{
+				return;
+			}
+			double Retry = ATSippNever;
+			for (const FATSippBooking& Booking : Table.ByResource[Open.Resource])
+			{
+				if (Booking.Owner == Open.Gap.HiBy && !IsNever(Booking.Clear) && Booking.Clear + Headway > Open.Gap.ClearHi)
+				{
+					Retry = FMath::Min(Retry, Booking.Clear + Headway);
+				}
+			}
+			if (IsNever(Retry))
+			{
+				return;
+			}
+			const double Entered = Open.StartAt <= States[Index].Pos ? TimeAtState(Index, Open.StartAt) : Leave;
+			if (Retry > Entered)
+			{
+				NoteLater(Index, Leave, Retry - Entered + 1e-3);
+			}
+		}
+
 		// A move from state Index leaving at Leave would fit only Delta seconds later, and the train may not wait there: the
 		// plan may leave that much later from where the train stands.
 		void NoteLater(int32 Index, double Leave, double Delta)
@@ -1489,6 +1517,7 @@ namespace
 						if (Clear > Open.Gap.ClearHi)
 						{
 							TraceNote(TEXT("tail clears too late: clear/latest"), Index, Open.Resource, Clear, Open.Gap.ClearHi);
+							NoteWindowAfter(Index, Leave, Open);
 							bHopeless = true;
 							NoteBlock(Index, Open.Gap.HiBy, Open.Resource, Open.Gap.bHiByRank);
 						}

@@ -821,6 +821,12 @@ namespace ATSim
 						Log(TEXT("    trace ") + Line);
 					}
 				}
+				if (Now < 30.0)
+				{
+					Log(FString::Printf(TEXT("%s plan: speed %.1f m/s%s, %s, wait step %d until %+.1f s (short %.1f m) for %s, arrival %+.1f s"), *Train.Name, Train.Speed / 100.f,
+						Cycle->Trains[Slot].bStanding ? TEXT(" standing") : TEXT(""), Result.bFailed ? TEXT("FAILED") : TEXT("ok"), Result.WaitStep, Result.WaitUntil - Now,
+						Result.WaitShort / 100.f, SlotTrain.IsValidIndex(Result.WaitFor) ? *Trains[SlotTrain[Result.WaitFor]].Name : TEXT("-"), Result.Arrival - Now));
+				}
 				Train.Plan = Result;
 				Train.PlanAt = Now;
 				Train.PlanOdometer = Train.Odometer;

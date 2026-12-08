@@ -1188,6 +1188,43 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 3.3.0 (in progress): push-pull, found with the offline simulations (Docs/Simulations.md)
+
+The IB water line (two dead-end stations at each end of a 100 m single track, 96 m push-pull trains) deadlocked with two
+trains on manual timetables. The simulation reproduced it (and a three-train version) within seconds. Causes, in the
+order found:
+
+- **A wait where the train stands read as no wait.** `FATSippResult::WaitStep` is -1 for "where it stands", which is
+  also `INDEX_NONE` ("no wait"). The planner kept looking for a wait after one at the start (so a later wait replaced
+  it) and `ApplyPlan` read `WaitStep != INDEX_NONE` as "waits". A plan "wait in the platform until B has passed, then
+  go" was driven as "go": the grants then held the train only at the first booking in its way, often its approach right
+  before the switch, out of the platform and in the other train's way. `bWaits` now says whether the plan waits.
+- **A switch zone entered a move early.** A switch's fouling zone begins before the switch, so the move ending at the
+  switch has entered it, but its bookings are checked on the next move as "entered before the move", where no wait and
+  no later departure was tried: the plan failed. A train leaving its platform failed this way whenever another train was
+  due at the switch, stood for good in its platform, and the other planned as if it would never leave. Now a standing
+  train asks for a departure late enough to enter that zone after the booking (`NoteLater` from the busy branch).
+- **Tails cleared at top speed.** Past a move's end the planner counted on reaching top speed at once to clear what the
+  tail still held; a train pulling out of a platform at walking pace looked able to clear the switch before another
+  train came, set off, and found out one cycle later, already rolling. Now it speeds up from the move's end speed
+  (`TimeFrom`). A resource that can't be cleared before the next booking asks for the window after that booking
+  (`NoteWindowAfter`, and the next window for one entered on the move).
+- **No stop for a train just rolling off.** A train rolling at its start past the regular stop point (fouling distance
+  + 10 m before the switch) had no stop short of the switch: the planner now offers one as soon as its brakes allow,
+  short of the first switch or crossing zone it hasn't entered.
+- **Trains on a train's route go first.** A docked train plans before moving trains and ignored their uncommitted
+  moves; when its goal was the platform a moving train was just leaving, it booked the single track that train needed
+  to get out, and neither could plan. Trains holding (locked) part of a train's route, its goal included, now count as
+  going first wherever they meet it (`RouteHolders`).
+
+With these the water line runs with one, two (own pairs or all four stations) and three trains (a shared round, so the
+free station walks round; or free-slot dispatch; with random stays for 4 h, a train held 400 s at its stop, or mixed
+lengths): no stalls; three trains take even turns (128 legs each in 4 h). The 9-train ladder (5+5 dead ends, 1 km
+single track) runs too. Open: passing loops and a wye still deadlock in the simulation: two trains cross plans at a loop,
+the order between them flips from cycle to cycle, and one ends up past the loop.
+
+`FATSippTrain::bTrace` (tests only) makes the search note the moves it left out and why (`FATSippResult::Trace`).
+
 ## 3.2.0: queue behind a standing train inside a junction group; station stops never passed through
 
 IB server 2026-12-08 01:55 CST, Titan Forest Aluminum Ingot In 1: the station's branch leaves the main line at a

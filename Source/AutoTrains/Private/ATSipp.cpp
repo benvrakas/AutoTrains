@@ -677,6 +677,12 @@ namespace
 			return Train.bRanked && !PlansAfter(Booking.Owner);
 		}
 
+		bool PlansBefore(int32 Owner) const
+		{
+			const int32 Rank = Cycle.Trains.IsValidIndex(Owner) ? Cycle.Trains[Owner].Rank : INDEX_NONE;
+			return Rank != INDEX_NONE && Train.Rank != INDEX_NONE && Rank < Train.Rank;
+		}
+
 		bool PlansAfter(int32 Owner) const
 		{
 			const int32 Rank = Cycle.Trains.IsValidIndex(Owner) ? Cycle.Trains[Owner].Rank : INDEX_NONE;
@@ -735,7 +741,10 @@ namespace
 				const bool bOwnerStands = Cycle.Trains.IsValidIndex(Booking.Owner) && Cycle.Trains[Booking.Owner].bStanding;
 				const bool bThrough = (Booking.bHeld || Booking.bCommitted || Booking.bLocked) && !bOwnerStands;
 				const bool bSameWay = (!bStrict || bThrough) && Exit != INDEX_NONE && Booking.Exit == Exit && Booking.Via == Via;
-				if (bInReach && !bSameWay && !bFirst && !Booking.bHeld && !Booking.bCommitted && !bOwnerStands && Booking.Kind != EATSippKind::Standing)
+				// Not a train planned before this one in this cycle: it planned round this train's last plan, which may have
+				// stopped this one short of here by braking harder (Docs/Debugging.md, "3.3.0").
+				if (bInReach && !bSameWay && !bFirst && !Booking.bHeld && !Booking.bCommitted && !bOwnerStands && Booking.Kind != EATSippKind::Standing
+					&& !PlansBefore(Booking.Owner))
 				{
 					continue;
 				}

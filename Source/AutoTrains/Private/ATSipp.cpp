@@ -614,7 +614,8 @@ namespace
 		// work, the train in the way longest and whether its booking counts only because that train plans first.
 		// bInReach: the train can't stop short of it, so it is the train's own (as the grants have it since 1.10.0): only
 		// a train that stands, holds it, is locked or committed there, or goes the same way, is in its way. bStrict: in a
-		// junction group (Move), a train the same way isn't followed there: it has to be gone by Enter like any other.
+		// junction group (Move), a train the same way is followed there only while it is already on its way through (its
+		// booking held, committed or locked, and it isn't standing); else it has to be gone by Enter like any other.
 		bool GapAt(int32 Resource, int32 Exit, int32 Via, double Enter, FGap& Out, double& OutRetry, int32& OutBy, bool& bOutByRank, bool bInReach = false, bool bStrict = false) const
 		{
 			Out = FGap();
@@ -650,8 +651,9 @@ namespace
 				{
 					continue;
 				}
-				const bool bSameWay = !bStrict && Exit != INDEX_NONE && Booking.Exit == Exit && Booking.Via == Via;
 				const bool bOwnerStands = Cycle.Trains.IsValidIndex(Booking.Owner) && Cycle.Trains[Booking.Owner].bStanding;
+				const bool bThrough = (Booking.bHeld || Booking.bCommitted || Booking.bLocked) && !bOwnerStands;
+				const bool bSameWay = (!bStrict || bThrough) && Exit != INDEX_NONE && Booking.Exit == Exit && Booking.Via == Via;
 				if (bInReach && !bSameWay && !bFirst && !Booking.bHeld && !Booking.bCommitted && !bOwnerStands && Booking.Kind != EATSippKind::Standing)
 				{
 					continue;

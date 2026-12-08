@@ -18,5 +18,6 @@ server's game thread. Times are seconds.
 | `ExternalGetDriveState` | `AFGTrain* Train` | `int32`: 0 no drive, 1 under way, 2 arrived (standing at the goal), 3 no way (the log says why). Since 1.4.15. |
 | `ExternalCancelDrive` | `AFGTrain* Train` | Ends the drive; a train still under way stops where it can. Giving the train a timetable with stops (then `ExternalTimeTableChanged`) ends the drive by itself, and the game drives it to that stop, reversing a push-pull train if needed. Since 1.4.15. |
 
-A deadlock is passed through (the trains drive through each other) after the "Pass through a deadlock after" setting;
-poll `ExternalGetTroubledTrains` more often than that to act first.
+A train held up past its plan, or in a deadlock, passes through the train in its way after the "Pass through after"
+setting (5 s by default, since 3.1.0; before, deadlocks only, after 60 s); poll `ExternalGetTroubledTrains` more often
+than that to act first.

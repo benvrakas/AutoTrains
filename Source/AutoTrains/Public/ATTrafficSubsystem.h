@@ -315,7 +315,10 @@ struct FATTrafficTrain
 	TMap<int32, int32> CrossingIndexOf;
 	// In a cycle of trains waiting for each other.
 	bool bDeadlocked = false;
-	// Passing through a deadlock: until when at most (world seconds, -1 if not) and how far it still drives so. [cm]
+	// When its plan had it move off from where it now stands (world seconds): the plan's departure if it came to a stand
+	// at the wait its plan made, else when it stopped; -1 while it moves. PassHeldTrains measures from this.
+	double StandGo = -1.0;
+	// Passing through what is in its way: until when at most (world seconds, -1 if not) and how far it still drives so. [cm]
 	double GhostUntil = -1.0;
 	float GhostLeft = 0.f;
 	// Passing through in an /at unjam window: until the window ends, behind a moving train ahead at its distance.
@@ -485,12 +488,15 @@ private:
 	void UpdateAuthority(FATTrafficTrain& State) const;
 	void RefreshClaimedJoints(FATTrafficTrain& State) const;
 	void LogDeadlocks();
-	// Lets one train of a deadlock that lasted Seconds pass through the others, and reports it as a fault.
-	// bReport: log and write it as a deadlock (a ring); false when the caller has logged its own line (a train held by
-	// one that won't move).
+	// The beta safeguard's main rule: a managed train that has stood held up PassAfterSeconds past when its plan had it
+	// move off passes through what is in its way, unless it queues behind a train standing or docked there
+	// (Docs/Debugging.md, "3.1.0").
+	void PassHeldTrains();
 	// The timetable's current stop: STOP BACK when it turns to the station the train just left, PAST ITS DOCK when it
 	// stands past its dock point.
 	void TrackNextStop(FATTrafficTrain& State, AFGTrain* Train, double Now);
+	// Lets one train of a chain held up for Seconds pass through the others, and reports it as a fault.
+	// bReport: log and write it as a deadlock (a ring); false when the caller has logged its own line.
 	void GhostThrough(const TArray<const FATTrafficTrain*>& Chain, double Seconds, bool bReport = true);
 	// Whether the train it waits for stands on or holds the place it waits at (true if either is unknown).
 	bool IsWayTaken(const FATTrafficTrain& State) const;
@@ -754,8 +760,16 @@ private:
 	// cleared the last join the group (Docs/Debugging.md, "1.17.0"). The route's end if that is sooner. [cm]
 	float GetGroupEnd(const FATTrafficTrain& State, int32 Index, float JunctionAt) const;
 
-	// The train with a vehicle nearest ahead of the front on this train's path within Until [cm], nullptr if none.
-	const FATTrafficTrain* FindVehicleWithin(const FATTrafficTrain& State, float Until) const;
+	// The train with a vehicle nearest ahead of the front on this train's path within Until [cm], nullptr if none; trains
+	// in Skip don't count.
+	const FATTrafficTrain* FindVehicleWithin(const FATTrafficTrain& State, float Until, const TArray<const FATTrafficTrain*>* Skip = nullptr) const;
+	// The train that keeps State out of a junction group it stands clear of at GroupEnd [cm from the front]: the nearest
+	// with a vehicle on its path up to there and its stop distance, except trains ahead going the same way through it
+	// (IsLeaderThrough), which it follows; those go into OutFollowed. Nullptr if none.
+	const FATTrafficTrain* FindJunctionBlocker(const FATTrafficTrain& State, float GroupEnd, TArray<const FATTrafficTrain*>* OutFollowed = nullptr) const;
+	// Other is a managed train ahead of State on its route going the same way, moving, with every vehicle on State's
+	// route, and may drive far enough that its rear clears GroupEnd (Docs/Debugging.md, "3.1.0").
+	bool IsLeaderThrough(const FATTrafficTrain& State, const FATTrafficTrain& Other, float GroupEnd) const;
 
 	// How far ahead a plan of this train books for the others (FATSippTrain::Horizon): to the first place at least its
 	// stopping distance from its cruise, its length and the look-ahead ahead where its front stops at a track end with

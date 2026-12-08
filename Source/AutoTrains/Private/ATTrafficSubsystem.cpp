@@ -91,6 +91,10 @@ namespace
 	constexpr float CoreStandSpeed = 50.f;
 	// A blocked train slower than this counts as waiting. [cm/s]
 	constexpr float PlannerWaitSpeed = 300.f;
+	// A plan's wait this close ahead of a standing train's front is the wait it stands at. [cm]
+	constexpr float PassPlanWaitReach = 5000.f;
+	// A train in the way slower than this counts as standing there: the train behind queues instead of passing. [cm/s]
+	constexpr float PassMovingSpeed = 100.f;
 	// A wait ends once the train is let go for this long without a break, or once it moves faster than PlannerWaitSpeed. [s]
 	constexpr float WaitEndFreeSeconds = 3.f;
 
@@ -338,11 +342,11 @@ void AATTrafficSubsystem::ApplySettings()
 	}
 	const bool bPhaseThrough = mEnabled && Settings.bPhaseThrough;
 	if (bPhaseThrough != GPhaseThrough || Settings.SafetyMargin != GSafetyMargin || Settings.bGhostDeadlocks != mSettings.bGhostDeadlocks
-		|| Settings.GhostAfterSeconds != mSettings.GhostAfterSeconds)
+		|| Settings.PassAfterSeconds != mSettings.PassAfterSeconds)
 	{
-		UE_LOG(LogAutoTrains, Log, TEXT("Settings: trains pass through each other %s, safety margin %.1f s, deadlocks passed through %s"),
+		UE_LOG(LogAutoTrains, Log, TEXT("Settings: trains pass through each other %s, safety margin %.1f s, held-up trains pass through %s"),
 			bPhaseThrough ? TEXT("on") : TEXT("off"), Settings.SafetyMargin,
-			Settings.bGhostDeadlocks ? *FString::Printf(TEXT("after %.0f s"), Settings.GhostAfterSeconds) : TEXT("never (off)"));
+			Settings.bGhostDeadlocks ? *FString::Printf(TEXT("after %.0f s"), Settings.PassAfterSeconds) : TEXT("never (off)"));
 	}
 	GPhaseThrough = bPhaseThrough;
 	GSafetyMargin = Settings.SafetyMargin;
@@ -515,7 +519,7 @@ void AATTrafficSubsystem::UpdateTraffic(float DeltaSeconds)
 			if ((State.GhostLeft <= 0.f && !bOnJunction) || WorldNow > State.GhostUntil || !State.bManaged)
 			{
 				State.GhostUntil = -1.0;
-				UE_LOG(LogAutoTrains, Warning, TEXT("traffic: %s has passed through %s"), *TrainName(Train), State.bUnjamGhost ? TEXT("(unjam window over)") : TEXT("the deadlock"));
+				UE_LOG(LogAutoTrains, Warning, TEXT("traffic: %s has passed through %s"), *TrainName(Train), State.bUnjamGhost ? TEXT("(unjam window over)") : TEXT("what was in its way"));
 				State.bUnjamGhost = false;
 			}
 		}
@@ -581,6 +585,7 @@ void AATTrafficSubsystem::UpdateTraffic(float DeltaSeconds)
 		State->WaitingSeconds = bWaitGoesOn && State->Speed < PlannerWaitSpeed ? State->WaitingSeconds + DeltaSeconds : 0.f;
 		State->UnnamedWaitSeconds = bHeldUp && State->WaitingSeconds > 0.f && !State->BlockedBy.IsValid() ? State->UnnamedWaitSeconds + DeltaSeconds : 0.f;
 	}
+	PassHeldTrains();
 	LogDeadlocks();
 }
 
@@ -1451,6 +1456,46 @@ float AATTrafficSubsystem::GetGapToVehicles(const AFGTrain* Train, const FATTraf
 	return -1.f;
 }
 
+void AATTrafficSubsystem::PassHeldTrains()
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+	for (TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
+	{
+		FATTrafficTrain& State = Pair.Value;
+		const AFGTrain* Train = State.Train.Get();
+		if (!Train || !State.bManaged || Train->IsDocked() || State.StoppedSeconds <= 0.f)
+		{
+			State.StandGo = -1.0;
+			continue;
+		}
+		if (State.StandGo < 0.0)
+		{
+			const bool bPlannedHere = State.PlanWaitAt >= 0.f && State.PlanWaitAt <= PassPlanWaitReach && State.PlanDepart > Now;
+			State.StandGo = bPlannedHere ? State.PlanDepart : Now;
+		}
+		if (!mSettings.bGhostDeadlocks || State.GhostUntil >= 0.0 || mUnjamUntil >= 0.0 || State.BlockedReason.IsEmpty()
+			|| State.StoppedSeconds < mSettings.PassAfterSeconds || Now - State.StandGo < mSettings.PassAfterSeconds)
+		{
+			continue;
+		}
+		// Queued behind a train standing or docked in its way: that one goes first, by passing or leaving; a ring of such
+		// trains, or one that won't move, is LogDeadlocks'.
+		const FATTrafficTrain* Blocker = mTrains.Find(State.BlockedBy);
+		const AFGTrain* BlockerTrain = Blocker ? Blocker->Train.Get() : nullptr;
+		if (BlockerTrain && (BlockerTrain->IsDocked() || Blocker->Speed < PassMovingSpeed))
+		{
+			continue;
+		}
+		const FString Where = State.Vehicles.Num() > 0 ? TrackName(State.Vehicles[0].Track) : TEXT("no track");
+		UE_LOG(LogAutoTrains, Warning, TEXT("traffic: PASSED THROUGH: %s on %s passes %s after standing %.0f s, %.0f s past its plan: %s; its plan: %s"),
+			*TrainName(Train), *Where, BlockerTrain ? *TrainName(BlockerTrain) : TEXT("what is in its way"), State.StoppedSeconds, Now - State.StandGo,
+			*State.BlockedReason, State.PlanFailure.IsEmpty() ? TEXT("reaches its goal") : *State.PlanFailure);
+		TArray<const FATTrafficTrain*> Chain;
+		Chain.Add(&State);
+		GhostThrough(Chain, Now - State.StandGo, false);
+	}
+}
+
 void AATTrafficSubsystem::GhostThrough(const TArray<const FATTrafficTrain*>& Chain, double Seconds, bool bReport)
 {
 	const double Now = GetWorld()->GetTimeSeconds();
@@ -1622,7 +1667,7 @@ void AATTrafficSubsystem::LogDeadlocks()
 			Seen = &mDeadlocks.Add(Signature, {Now, Now});
 		}
 		Seen->Last = Now;
-		if (mSettings.bGhostDeadlocks && Now - Since >= mSettings.GhostAfterSeconds)
+		if (mSettings.bGhostDeadlocks && Now - Since >= mSettings.PassAfterSeconds)
 		{
 			GhostThrough(Chain, Now - Since);
 		}
@@ -1733,7 +1778,7 @@ void AATTrafficSubsystem::LogDeadlocks()
 		Seen->Last = Now;
 		// Held for good by a train that won't move (nobody drives it, or it stands idle): the train at the head of the queue
 		// passes through it after the safeguard's wait, as through a deadlock, and the next one after it.
-		if ((bParked || bIdle) && mSettings.bGhostDeadlocks && Now - Seen->First >= mSettings.GhostAfterSeconds && Root->GhostUntil < 0.0)
+		if ((bParked || bIdle) && mSettings.bGhostDeadlocks && Now - Seen->First >= mSettings.PassAfterSeconds && Root->GhostUntil < 0.0)
 		{
 			UE_LOG(LogAutoTrains, Warning, TEXT("traffic: %s PASSED THROUGH: %s passes %s after %.0f s (%s)"), bParked ? TEXT("BLOCKED") : TEXT("IDLE"),
 				*TrainName(Root->Train.Get()), *TrainName(By->Train.Get()), Now - Seen->First, *DescribeStanding(*By));
@@ -2578,10 +2623,10 @@ void AATTrafficSubsystem::ApplyAuthority(AFGTrain* Train, float DeltaSeconds)
 	// Behind a leader on shared track: keep able to stop where the leader could stop.
 	float HardFollowLimit = -1.f;
 	FATFollowInfo FollowInfo;
-	// Passing through a deadlock: the trains in its way don't hold it back. In an /at unjam window it still keeps its
-	// distance behind a moving train ahead, so the trains stay spread out; a standing one it passes through.
-	float FollowLimit = State->GhostUntil >= 0.0 && !State->bUnjamGhost ? -1.f : GetFollowLimit(Train, *State, HardFollowLimit, &FollowInfo);
-	if (State->bUnjamGhost && FollowLimit >= 0.f)
+	// Passing through: it keeps its distance behind a moving train ahead, so trains stay spread out and it doesn't run
+	// through one going its way; a standing one it passes through.
+	float FollowLimit = GetFollowLimit(Train, *State, HardFollowLimit, &FollowInfo);
+	if (State->GhostUntil >= 0.0 && FollowLimit >= 0.f)
 	{
 		const FATTrafficTrain* Leader = FollowInfo.Leader.IsValid() ? mTrains.Find(FollowInfo.Leader) : nullptr;
 		if (!Leader || Leader->Speed < 100.f)

@@ -122,9 +122,10 @@ doesn't cost frame time.
   don't). Only stops set to fully load or unload go by how long the train stayed there last time. At a station
   without freight platforms, where the game lets a train go at once, no stay is planned.
 - **Never stuck in a junction.** A train only drives into a junction (a switch, a crossing, or several close
-  together) when the way on to where its whole body is clear of it is free right then, as at a path signal, and
-  never stops with any part of it on a switch or crossing: it waits before the junction, so the other line stays
-  free. A train queueing
+  together) when the way on to where its whole body is clear of it is free right then, as at a path signal, or a
+  train ahead going the same way is driving through and it can follow, and never stops with any part of it on a
+  switch or crossing: it waits before the junction, so the other line stays free. A train is given a junction only
+  shortly before it would have to brake for it, so trains crossing or turning in can use the gaps. A train queueing
   behind a standing one stops right behind it, short of any switch or crossing.
 - **Brakes it can trust.** Each train measures how hard it really brakes and accelerates at each speed, with the
   slope taken out, and plans with that. Stopping distances and stop points add the slope of the track ahead, so trains
@@ -133,10 +134,13 @@ doesn't cost frame time.
 - **No stalls on steep ramps.** Trains are planned with what their locomotives can really climb: none is made to wait
   on a climb it couldn't start on again, and one held up before such a climb waits at its foot until its way to the
   top is clear. If a train stalls on one anyway, it gets extra traction until it is over the steep part.
-- **Deadlocks cleared.** Trains waiting for each other in a circle get the game's warning over them. With the beta
-  setting on (the default), after a minute they pass through each other to clear the jam, and the case is written to
-  a log you can send in. A train held up that long with no train to wait for also gets the warning and is logged as
-  stuck, and one held up by a parked or hand-driven train is logged as blocked.
+- **Trains keep moving.** Plans never have trains meet, but if a plan goes wrong a train doesn't stand and wait it
+  out: with the beta setting on (the default), a train held up 5 seconds past when its plan had it move off drives on
+  through the train in its way, and the log gets a warning you can send in. Trains waiting as planned, or queuing
+  behind a train standing or docked in their way, wait their turn. Trains waiting for each other in a circle get the
+  game's warning over them and one passes through the others after the same time; the case is written to a log you
+  can send in. A train held up with no train to wait for is logged as stuck, and one held up by a parked or
+  hand-driven train is logged as blocked.
 
 The method follows the safe interval planning of Phillips and Likhachev (2011) and its extension to long vehicles,
 [MT-SIPP](https://doi.org/10.3390/machines12070482) (Miao et al., 2024), which books the body of a train and not just
@@ -169,8 +173,8 @@ alone.
 | **Traffic control** | On | Auto Trains drives every self-driving train. Off gives the game's signals back. |
 | **Congestion rerouting** | On | Trains take another route when it gets them there sooner than waiting on theirs. |
 | **Trains pass through each other** | On | While traffic control is on, trains that touch pass through each other instead of crashing. A misjudged gap then only looks like a clip. |
-| **Clear deadlocks by passing through (beta)** | On | A safeguard while the mod is in beta: when trains have waited for each other in a circle for the set time, one of them drives on through the others until it is clear of the jam. Each case is written to the log and to `faults.log` so it can be reported. |
-| **Pass through a deadlock after (seconds)** | 60 | How long trains stay deadlocked, 10 to 600 s, before one passes through the others. |
+| **Keep trains moving by passing through (beta)** | On | A safeguard while the mod is in beta: trains still plan never to meet, but a train that stands held up past its plan for the set time drives on through the train in its way, and so does a train in a deadlock or behind one that won't move. Each pass is a warning in the log; deadlocks are also written to `faults.log` so they can be reported. |
+| **Pass through after (seconds)** | 5 | How long, 1 to 600 s, a train stands held up past its plan before it drives on through the train in its way. Trains waiting as planned, or queuing for their station, keep waiting. |
 | **Unjam when the world loads** | Off | Runs `/at unjam` once each time the save loads: for a minute, every train that is held up drives on through the trains in its way. For a save that was left in a jam, for example on a server that restarts on a schedule. |
 | **Safety margin (seconds)** | 0 | Time, 0 to 10 s, kept between two trains using the same track or switch. 0 lets a train in as soon as the one before it has cleared; raise it if trains clip each other. |
 | **Reroute: minimum time saved (seconds)** | 30 | A train only takes another route if it gets there at least this much sooner. Higher keeps trains on their usual route. |
@@ -245,7 +249,7 @@ Type them in the game chat. A `<train>` is its number from `/at list`, or part o
 | `/at unjam [seconds]` | Clears jams by hand: for a minute (or the seconds given, 10 to 600) every train passes through every other, and any train held up in that time drives on through what is in its way. Moving trains keep their plans and their distance, also behind each other, so they stay spread out. |
 | `/at autopilot <train> on` / `off` | Self-driving for one train. |
 | `/at autopilot all on` / `off` | Self-driving for every train. |
-| `/at set <setting> <value>` | Changes a setting, e.g. `/at set DetailedLog on` or `/at set GhostAfterSeconds 120`. The key's case doesn't matter, and a unique part of a key or name works. It is saved to the server's `Configs/AutoTrains.cfg`. |
+| `/at set <setting> <value>` | Changes a setting, e.g. `/at set DetailedLog on` or `/at set PassAfterSeconds 10`. The key's case doesn't matter, and a unique part of a key or name works. It is saved to the server's `Configs/AutoTrains.cfg`. |
 
 **One-off jobs** (host or server admin)
 

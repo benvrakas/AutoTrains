@@ -11,9 +11,11 @@ struct FATSettings
 	bool bTrafficControl = true;
 	bool bRerouting = true;
 	bool bPhaseThrough = true;
-	// Trains deadlocked for GhostAfterSeconds pass through each other to clear the jam (a beta safeguard).
+	// The beta safeguard: a train held up past its plan for PassAfterSeconds passes through the train in its way, and
+	// trains in a deadlock or behind one that won't move pass through after the same time (ATTrafficSubsystem.cpp,
+	// PassHeldTrains and LogDeadlocks).
 	bool bGhostDeadlocks = true;
-	float GhostAfterSeconds = 60.f;
+	float PassAfterSeconds = 5.f;
 	// Once a world has loaded, runs /at unjam (UnjamAtStartSeconds) as soon as its trains are first read.
 	bool bUnjamAtStart = false;
 	// A train too slow to climb the slope under it gets extra traction until it can (ATTuning::HillHelpMax).

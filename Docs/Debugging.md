@@ -1188,6 +1188,60 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 3.1.0: keep moving: held-up trains pass through; following through junctions; junctions given late
+
+The user's decision (2026-12-08), for the beta: trains still plan as if they can't pass through each other, but a
+train the plan has gone wrong for should keep moving rather than stand, with a warning in the log. Until now only a
+deadlock ring (after `GhostAfterSeconds`, 60 s) or a train stuck behind one that won't move was passed through.
+
+Evidence for the other two changes, IB server log of 2026-12-08 (AT 3.0.1, ST 0.65.x), counted from the waits'
+reasons: "on its way on before it can stand clear of the junction" (the junction-group rule) 1,632 lines; "booked
+first" 1,024; "holds" ~1,038. Most junction groups span under 500 m. The user saw trains wait for a faster train on
+the main line where they could have merged between two trains, or turned across a gap.
+
+**Pass-through rule** (`PassHeldTrains`, after each update's wait bookkeeping, before `LogDeadlocks`):
+- `StandGo`: when a managed, undocked train comes to a stand, the time its plan had it move off from there: the
+  plan's departure if its first wait is within 50 m of its front (`PassPlanWaitReach`) and still ahead, else now.
+  Reset when it moves.
+- A train held up (a blocked reason) that has stood `PassAfterSeconds` (5 s, setting) and is `PassAfterSeconds` past
+  `StandGo` passes through (`GhostThrough` on itself, the usual length + 300 m and clear of junctions), with a
+  `traffic: PASSED THROUGH:` warning naming the train in its way, how long it stood, how far past its plan and its
+  plan's state.
+- Not when the train in its way stands (slower than 1 m/s) or is docked: that is a queue, and the train at its head
+  goes first (it passes, leaves its station, or is a ring or a stall `LogDeadlocks` passes after the same 5 s). A
+  train queued for its station therefore never passes the train docked there.
+- A planned wait isn't passed: a train standing at the wait its plan made waits until its plan's departure + 5 s.
+  If the plan keeps moving that departure, `StandGo` keeps the first one: the slip counts.
+- Rings and stalls (`LogDeadlocks`) use the same setting instead of 60 s. `/at unjam` and Unjam at start are
+  unchanged; nothing passes on its own during an unjam window.
+- A train passing through now keeps its distance behind a moving train ahead (as in an unjam window before) and
+  passes only standing ones, so it doesn't run through a train going its way.
+
+**Following through a junction** (`FindJunctionBlocker`, `IsLeaderThrough`; SIPP `GapAt`):
+- The junction-group rule (1.17.0) kept a train out of a group while any vehicle was on its path up to where it
+  stands clear of the group, a train ahead going the same way included. Now a managed train ahead on its route,
+  moving at 3 m/s or more, with every vehicle on this train's route, whose rear may drive (its last authority) past
+  the group end plus the stop distance, is followed instead (up to 4 in a row); it goes into `FollowedTrains`, so
+  the overlap check allows the shared group. The follow limit keeps the distance. `FindPhysicalHold` uses the same
+  test, so a standing train isn't planned as held for good behind a leader already driving through.
+- In the plan, a booking in a junction group the same way counts as followed (`bSameWay`) when it is held,
+  committed or locked and its owner isn't standing: the leader is already on its way through. Other same-way
+  bookings in a group still have to be gone first, as before.
+
+**Junctions given late** (`GrantFromPlan`, `JunctionReach`):
+- A switch or crossing zone is granted only within the train's stopping distance from the speed it heads for, plus
+  2 s at that speed, plus the stop distance; tracks are still granted to `Need`. A grant ending at a switch not yet
+  in reach ends at the track before it; at a crossing zone, the stop distance short of it (`AuthorityCut`), with no
+  blocked reason.
+- Not for a junction inside a group already given, one held from the last grant, or one it can't stop short of.
+- Before, a fast train held every junction up to its braking distance + its length + the 100 m lookahead, so a train
+  crossing or turning in was refused ("holds") even where its plan had found the gap.
+
+Watch on the next runs: `PASSED THROUGH:` lines (how many an hour, which trains and places; many at one place point
+at a planning error there), `has passed through what was in its way`, CROSSING ENTRY warnings (should not rise),
+waits with "on its way on before it can stand clear" and "holds" (should fall), and trains slowing before junctions
+they are later given (the grant comes 2 s before braking would start).
+
 ## 3.0.0: one rule for where a train may stand for good
 
 IB server, 2026-12-05 20:42-21:44 UTC (AT 2.2.0 + SmartTrains 0.63.1, 69 trains, no players):

@@ -45,8 +45,8 @@ namespace
 				LOCTEXT("SwitchClearanceTip", "How close, 1 to 10 m, the centre lines of two tracks may come before trains on them count as in each other's way. A switch's branches block each other only until they are this far apart, and where two tracks cross only the stretch where they come this close counts. Smaller lets trains slip past each other closer to switches (they may clip); larger keeps them further apart.")},
 			{TEXT("DefaultStaySeconds"), &FATSettings::DefaultStaySeconds, 0.f, 600.f, LOCTEXT("DefaultStay", "Station stay estimate (seconds)"),
 				LOCTEXT("DefaultStayTip", "How long a train is expected to stay at a stop set to fully load or unload, 0 to 600 seconds, until it has been seen there; after that its own last stay there counts. Stops that load or unload once take the freight platforms' fixed time, or the stop's set duration when there's no cargo to move.")},
-			{TEXT("GhostAfterSeconds"), &FATSettings::GhostAfterSeconds, 10.f, 600.f, LOCTEXT("GhostAfter", "Pass through a deadlock after (seconds)"),
-				LOCTEXT("GhostAfterTip", "How long trains stay deadlocked, 10 to 600 seconds, before one of them passes through the others (when that's on).")},
+			{TEXT("PassAfterSeconds"), &FATSettings::PassAfterSeconds, 1.f, 600.f, LOCTEXT("PassAfter", "Pass through after (seconds)"),
+				LOCTEXT("PassAfterTip", "How long, 1 to 600 seconds, a train stands held up past its plan before it drives on through the train in its way (when passing through is on). Trains waiting as planned, or in a queue for their station, keep waiting.")},
 			{TEXT("RouteSearchSeconds"), &FATSettings::RouteSearchSeconds, 1.f, 60.f, LOCTEXT("RouteSearch", "Route search interval (seconds)"),
 				LOCTEXT("RouteSearchTip", "How often each train looks for a faster route, 1 to 60 seconds. Shorter finds better routes sooner; longer costs less planning time on big networks.")},
 			{TEXT("PlanSearchLimit"), &FATSettings::PlanSearchLimit, 10000.f, 1000000.f, LOCTEXT("PlanSearchLimit", "Plan search limit (states)"),
@@ -140,8 +140,8 @@ UATConfig::UATConfig()
 	AddBool(PhaseThroughKey, TEXT("PhaseThrough"), LOCTEXT("PhaseThrough", "Trains pass through each other"),
 		LOCTEXT("PhaseThroughTip", "While traffic control is on, trains that touch pass through each other instead of crashing and derailing, so a misjudged gap only looks like a clip."),
 		Defaults.bPhaseThrough);
-	AddBool(GhostDeadlocksKey, TEXT("GhostDeadlocks"), LOCTEXT("GhostDeadlocks", "Clear deadlocks by passing through (beta)"),
-		LOCTEXT("GhostDeadlocksTip", "A safeguard while Auto Trains is in beta: when trains have been stuck waiting for each other in a circle for the set time, one of them drives on through the others until it is clear of the jam. Each case is written to the log and to FactoryGame/Saved/AutoTrains/faults.log so it can be reported."),
+	AddBool(GhostDeadlocksKey, TEXT("GhostDeadlocks"), LOCTEXT("GhostDeadlocks", "Keep trains moving by passing through (beta)"),
+		LOCTEXT("GhostDeadlocksTip", "A safeguard while Auto Trains is in beta: trains still plan never to meet, but a train that stands held up past its plan for the set time drives on through the train in its way instead of waiting, and so does a train in a deadlock or behind a train that won't move. Each pass is a warning in the log; deadlocks are also written to FactoryGame/Saved/AutoTrains/faults.log so they can be reported."),
 		Defaults.bGhostDeadlocks);
 	AddBool(UnjamAtStartKey, TEXT("UnjamAtStart"), LOCTEXT("UnjamAtStart", "Unjam when the world loads"),
 		LOCTEXT("UnjamAtStartTip", "Runs /at unjam once each time the save loads: for a minute, every train that is held up drives on through the trains in its way. For a save that was left in a jam, for example on a server that restarts on a schedule. Each run is written to the log."),

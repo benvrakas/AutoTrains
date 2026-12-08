@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.1.0 (beta)
+
+- **Trains keep moving.** Trains still plan never to meet, but when a plan goes wrong a train no longer stands and
+  waits it out. A train held up 5 seconds past when its plan had it move off now drives on through the train in its
+  way, and the log gets a warning ("PASSED THROUGH") so it can be reported. Trains waiting as planned keep waiting,
+  and a train queuing behind a standing or docked train (for example for its station) waits its turn: the train at
+  the front of the queue passes, or leaves. Deadlocks and trains stuck behind one that won't move are now passed after
+  the same 5 seconds instead of a minute. The setting **Pass through after (seconds)** sets the time; **Keep trains
+  moving by passing through (beta)** turns it off.
+- **Trains follow each other through junctions.** A train no longer waits before a junction for a train ahead of it
+  going the same way to be all the way through; it follows it in at a safe distance, as long as that train is moving
+  and is sure to clear the junction.
+- **Trains take the gaps at junctions.** A fast train now holds a switch or crossing only from shortly before it
+  would have to brake for it, instead of up to its braking distance, length and lookahead ahead. Trains crossing or
+  turning in can use a gap their plan found between two trains.
+- A train passing through keeps its distance behind a moving train ahead and only passes standing ones.
+
 ## 3.0.1 (beta)
 
 - **New setting: Unjam when the world loads** (off by default). Runs `/at unjam` once each time the save loads: for a

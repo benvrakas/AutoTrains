@@ -34,6 +34,12 @@ namespace
 	constexpr float FollowStuckDistance = 3000.f;
 	// A train slower than this plans from standing. [cm/s]
 	constexpr float StandingSpeed = 50.f;
+	// A train ahead going the same way at least this fast is followed into a junction group, not waited for. [cm/s]
+	constexpr float JunctionFollowSpeed = 300.f;
+	// Most trains in a row followed into one junction group.
+	constexpr int32 JunctionFollowMost = 4;
+	// A switch or crossing zone is given no earlier than this long before the train must start braking for it. [s]
+	constexpr float JunctionGrantSeconds = 2.f;
 	// Least time between two log lines about a stuck train's route searches that found nothing. [s]
 	constexpr double SearchNoneLogSeconds = 30.0;
 	// A driven-to goal counts as reached by a standing train whose front is no more than this short of its stop point. [cm]
@@ -793,7 +799,7 @@ float AATTrafficSubsystem::GetGroupEnd(const FATTrafficTrain& State, int32 Index
 	return State.Route.Num() > 0 ? FMath::Min(Until, State.Route.Last().EndDistance - State.FrontAhead) : Until;
 }
 
-const FATTrafficTrain* AATTrafficSubsystem::FindVehicleWithin(const FATTrafficTrain& State, float Until) const
+const FATTrafficTrain* AATTrafficSubsystem::FindVehicleWithin(const FATTrafficTrain& State, float Until, const TArray<const FATTrafficTrain*>* Skip) const
 {
 	const AFGTrain* Train = State.Train.Get();
 	if (!Train)
@@ -815,7 +821,8 @@ const FATTrafficTrain* AATTrafficSubsystem::FindVehicleWithin(const FATTrafficTr
 	for (const TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
 	{
 		const FATTrafficTrain& Other = Pair.Value;
-		if (&Other == &State || !Other.Vehicles.ContainsByPredicate([&Tracks](const FATVehicleSpot& Vehicle) { return Tracks.Contains(Vehicle.Track); }))
+		if (&Other == &State || (Skip && Skip->Contains(&Other))
+			|| !Other.Vehicles.ContainsByPredicate([&Tracks](const FATVehicleSpot& Vehicle) { return Tracks.Contains(Vehicle.Track); }))
 		{
 			continue;
 		}
@@ -827,6 +834,43 @@ const FATTrafficTrain* AATTrafficSubsystem::FindVehicleWithin(const FATTrafficTr
 		}
 	}
 	return Nearest;
+}
+
+bool AATTrafficSubsystem::IsLeaderThrough(const FATTrafficTrain& State, const FATTrafficTrain& Other, float GroupEnd) const
+{
+	if (!Other.bManaged || Other.Speed < JunctionFollowSpeed || Other.LastAuthorityDistance < 0.f || GetRouteOrder(State, Other) <= 0)
+	{
+		return false;
+	}
+	for (const FATVehicleSpot& Vehicle : Other.Vehicles)
+	{
+		if (!State.RouteIndexOf.Contains(Vehicle.Track))
+		{
+			return false;
+		}
+	}
+	const float Gap = GetGapToVehicles(State.Train.Get(), State, Other);
+	return Gap >= 0.f && Gap + Other.LastAuthorityDistance >= GroupEnd + GetStopDistance();
+}
+
+const FATTrafficTrain* AATTrafficSubsystem::FindJunctionBlocker(const FATTrafficTrain& State, float GroupEnd, TArray<const FATTrafficTrain*>* OutFollowed) const
+{
+	const float Reach = GroupEnd + GetStopDistance();
+	TArray<const FATTrafficTrain*> Skip;
+	for (int32 Leaders = 0; Leaders < JunctionFollowMost; ++Leaders)
+	{
+		const FATTrafficTrain* InWay = FindVehicleWithin(State, Reach, &Skip);
+		if (!InWay || !IsLeaderThrough(State, *InWay, GroupEnd))
+		{
+			return InWay;
+		}
+		Skip.Add(InWay);
+		if (OutFollowed)
+		{
+			OutFollowed->Add(InWay);
+		}
+	}
+	return FindVehicleWithin(State, Reach, &Skip);
 }
 
 float AATTrafficSubsystem::GetBookingHorizon(const FATTrafficTrain& State) const
@@ -930,7 +974,7 @@ const FATTrafficTrain* AATTrafficSubsystem::FindPhysicalHold(const FATTrafficTra
 		}
 		if (JunctionAt <= Close)
 		{
-			return FindVehicleWithin(State, GetGroupEnd(State, Step, JunctionAt) + GetStopDistance());
+			return FindJunctionBlocker(State, GetGroupEnd(State, Step, JunctionAt));
 		}
 		if (JunctionAt < MAX_flt)
 		{
@@ -962,6 +1006,9 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 	// Enough to stop from the speed it is heading for, so it can speed up.
 	const float Heading = FMath::Max(State.Speed, GetRouteSpeed(State).Cruise);
 	const float Need = GetStoppingDistance(State, Heading) + State.Length + mSettings.LookaheadMetres * 100.f;
+	// Switches and crossing zones are given only within this [cm], so a fast train doesn't hold a junction long before it
+	// gets there and a train crossing or turning in can use the gap its plan found (Docs/Debugging.md, "3.1.0").
+	const float JunctionReach = GetStoppingDistance(State, Heading) + Heading * JunctionGrantSeconds + GetStopDistance();
 	auto TrackEnter = [&State](const AFGBuildableRailroadTrack* Track) { const double* Enter = State.PlanTrackEnter.Find(Track); return Enter ? *Enter : OpenTime; };
 	auto JointEnter = [&State](int32 Joint) { const double* Enter = State.PlanJointEnter.Find(Joint); return Enter ? *Enter : OpenTime; };
 	auto CrossingEnter = [&State](int32 Crossing) { const double* Enter = State.PlanCrossingEnter.Find(Crossing); return Enter ? *Enter : OpenTime; };
@@ -1027,7 +1074,13 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 			return true;
 		}
 		const float Until = GetGroupEnd(State, From, JunctionAt);
-		if (const FATTrafficTrain* InWay = FindVehicleWithin(State, Until + GetStopDistance()))
+		TArray<const FATTrafficTrain*> Leaders;
+		const FATTrafficTrain* InWay = FindJunctionBlocker(State, Until, &Leaders);
+		for (const FATTrafficTrain* Leader : Leaders)
+		{
+			State.FollowedTrains.Add(Leader->Train);
+		}
+		if (InWay)
 		{
 			OutBlocker = InWay;
 			OutWhy = FString::Printf(TEXT("%s is on its way on before it can stand clear of the junction, %.0f m ahead"), *NameOf(InWay->Train.Get()), Until / 100.f);
@@ -1111,6 +1164,11 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 			FResourceKey Key;
 			Key.Joint = Joint;
 			const float JointAt = Begin - GetJointFoulDistance(Joint);
+			// Not yet in reach (and not inside a group it was given, nor held from before): the grant ends short of it.
+			if (JointAt >= GroupTo && JointAt > JunctionReach && Index > Commit && !HeldJoints.Contains(Joint))
+			{
+				break;
+			}
 			if (!CanEnter(State, Key, Index, JointEnter(Joint), HeldJoints.Contains(Joint), Index <= Commit, Entry, Step.Exit, Now, Blocker, Why, JointAt >= GroupTo)
 				|| (Index > Commit && !GroupClear(Index, JointAt, Blocker, Why)))
 			{
@@ -1164,6 +1222,12 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 				if ((bPlanWaits && Zone.Key > State.PlanWaitAt) != bPastWait || State.OccupiedCrossings.Contains(Zone.Value))
 				{
 					continue;
+				}
+				// Not yet in reach: the grant ends the stop distance short of it, with nothing in the way.
+				if (Zone.Key >= GroupTo && Zone.Key > JunctionReach && Index > Commit && !HeldCrossings.Contains(Zone.Value))
+				{
+					State.AuthorityCut = End - Zone.Key + GetStopDistance();
+					return false;
 				}
 				FResourceKey Key;
 				Key.Crossing = Zone.Value;

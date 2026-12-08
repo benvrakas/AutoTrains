@@ -1175,6 +1175,10 @@ namespace
 				{
 					Move(Index, Run, NodePos, StopAt, 0.f, true, RunAccel, RunBrake);
 				}
+				else
+				{
+					TraceNote(TEXT("stop out of reach: at/reach"), Index, Run.Last(), Cycle.Now + StopAt / 100.0, Cycle.Now + ForcedReach / 100.0);
+				}
 				// Rolling at its start and already past the stop short of this run's end (it pulled off just before its plan
 				// changed): a stop as soon as its brakes allow, short of the first track or switch zone it hasn't entered
 				// (Docs/Debugging.md, "3.3.0").
@@ -1434,6 +1438,7 @@ namespace
 			FEdge Edge;
 			if (!Edge.Make(Distance, State.Speed, Speed, Top, RunAccel, RunBrake, To <= ForcedReach))
 			{
+				TraceNote(TEXT("motion rejected: to/speed"), Index, Run.Last(), Cycle.Now + To / 100.0, Cycle.Now + Speed / 100.0);
 				++RejectedMotion;
 				return;
 			}
@@ -1752,6 +1757,7 @@ namespace
 					}
 				}
 				Next.Key = Next.GroupFrom >= 0.0 ? HashCombine(Key, GetTypeHash(FMath::RoundToInt64(Next.GroupFrom * 10.0))) : Key;
+				TraceNote(bStop ? TEXT("made stop: pos/leave") : TEXT("made pass: pos/leave"), Index, States.Num(), Cycle.Now + To / 100.0, Leave);
 				States.Add(Next);
 				++Windows;
 				if (!bCanWait || IsNever(Ends))

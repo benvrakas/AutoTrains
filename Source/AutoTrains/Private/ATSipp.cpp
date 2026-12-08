@@ -1517,6 +1517,12 @@ namespace
 								NoteLater(Index, Leave, Retry - From + 1e-3);
 								NoteRefusedWait(Index);
 							}
+							// A switch's fouling zone begins before the switch, so the move before this one entered it: leaving so
+							// much later enters it after the booking in the way (Docs/Debugging.md, "3.3.0").
+							else if (!bOnMove && !IsNever(Retry) && !bFixed && From > Cycle.Now)
+							{
+								NoteLater(Index, Leave, Retry - From + 1e-3);
+							}
 							return;
 						}
 						bFits = false;

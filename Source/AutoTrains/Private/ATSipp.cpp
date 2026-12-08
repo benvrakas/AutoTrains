@@ -1497,14 +1497,55 @@ namespace
 						}
 					};
 					ForEachOpen(Index, State.Pos, Check);
+					// A resource this move enters that it can't clear before the next booking there: the window after that
+					// booking may fit, by leaving later (Docs/Debugging.md, "3.3.0"). Resources entered before this move
+					// only clear later by waiting, so those stay hopeless.
+					const bool bOpenHopeless = bHopeless;
+					double NextWindow = -ATSippNever;
+					bool bNoWindow = false;
 					for (int32 New = 0; New < News.Num(); ++New)
 					{
+						const bool bBefore = bHopeless;
+						bHopeless = false;
 						Check({News[New].Resource, News[New].ClearAt, Gaps[New]});
+						if (bHopeless)
+						{
+							const int32 Group = GroupOf[New];
+							const bool bFixed = Group != INDEX_NONE && Groups[Group].First == INDEX_NONE;
+							const double From = Group != INDEX_NONE ? GroupTime[Group] : Enters[New];
+							FGap After;
+							double Retry = 0.0;
+							int32 By = INDEX_NONE;
+							bool bByRank = false;
+							if (News[New].EnterAt > State.Pos && !bFixed && !IsNever(Gaps[New].ClearHi)
+								&& !GapAt(News[New].Resource, News[New].Exit, News[New].Via, Gaps[New].ClearHi, After, Retry, By, bByRank, News[New].EnterAt <= ForcedReach, Group != INDEX_NONE)
+								&& !IsNever(Retry) && Retry > From)
+							{
+								NextWindow = FMath::Max(NextWindow, Leave + (Retry - From) + 1e-3);
+							}
+							else
+							{
+								bNoWindow = true;
+							}
+						}
+						bHopeless = bHopeless || bBefore;
 					}
 					if (bHopeless)
 					{
-						++RejectedTail;
-						return;
+						if (bOpenHopeless || bNoWindow || NextWindow <= Leave)
+						{
+							++RejectedTail;
+							return;
+						}
+						if (!bCanWait)
+						{
+							NoteLater(Index, Leave, NextWindow - Leave);
+							NoteRefusedWait(Index);
+							++RejectedTail;
+							return;
+						}
+						bFits = false;
+						Later = FMath::Max(Later, NextWindow);
 					}
 				}
 				if (!bFits)

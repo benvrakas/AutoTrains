@@ -2205,7 +2205,7 @@ void AATTrafficSubsystem::ApplyPlan(FATTrafficTrain& State, const FATSippCycle& 
 			}
 		}
 	}
-	const bool bWaits = Result.WaitStep != INDEX_NONE;
+	const bool bWaits = Result.bWaits;
 	State.bPlanWaitHere = bWaits && Result.WaitStep < 0;
 	State.PlanWaitExit = bWaits && Result.Route.IsValidIndex(Result.WaitStep) ? Graph.Connections[Result.Route[Result.WaitStep]] : TWeakObjectPtr<UFGRailroadTrackConnectionComponent>();
 	State.PlanWaitShort = Result.WaitShort;

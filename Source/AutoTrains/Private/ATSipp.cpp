@@ -1951,8 +1951,9 @@ namespace
 					Until = ATSippNever;
 					For = Here.BlockedBy;
 				}
-				if (Until > Cycle.Now && Out.WaitStep == INDEX_NONE)
+				if (Until > Cycle.Now && !Out.bWaits)
 				{
+					Out.bWaits = true;
 					Out.WaitStep = Here.Step;
 					Out.WaitUntil = Until;
 					Out.WaitFor = For;

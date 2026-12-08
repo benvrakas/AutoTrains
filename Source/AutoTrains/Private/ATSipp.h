@@ -211,8 +211,10 @@ struct FATSippResult
 	TArray<FATSippPass> Passes;
 	// When the front reaches the goal's track end (ATSippNever if not).
 	double Arrival = ATSippNever;
-	// The first wait still ahead: at which route step's end it stands (-1 where it is now, INDEX_NONE for none), until
-	// when, and for whose booking (slot).
+	// The first wait still ahead (bWaits): at which route step's end it stands (-1 where it is now), until when, and for
+	// whose booking (slot). bWaits because -1 is also INDEX_NONE: until 3.3.0 a wait where the train stood read as none
+	// (Docs/Debugging.md, "3.3.0").
+	bool bWaits = false;
 	int32 WaitStep = INDEX_NONE;
 	double WaitUntil = 0.0;
 	int32 WaitFor = INDEX_NONE;

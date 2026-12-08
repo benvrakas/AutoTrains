@@ -1364,10 +1364,16 @@ namespace ATSim
 				const TArray<int32>& Target = Groups[(Group + Step) % Groups.Num()];
 				for (const int32 Station : Target)
 				{
+					// Free: no other train heads for it or has any of its body on the station's tracks (a train still pulling out
+					// would have to pass the one sent in).
 					bool bTaken = false;
 					for (const FTrain& Other : World.Trains)
 					{
-						const bool bThere = Other.At == Station && Other.Phase == EPhase::Docked;
+						bool bThere = false;
+						for (const FWorld::FSpan& Span : World.Spans(Other))
+						{
+							bThere = bThere || World.Stations[Station].Tracks.Contains(Span.Track);
+						}
 						bTaken = bTaken || (&Other != &Train && (bThere || Other.Goal == Station));
 					}
 					if (!bTaken)

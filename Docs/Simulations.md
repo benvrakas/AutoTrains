@@ -26,7 +26,8 @@ trace of why, the bookings at the time), and a timeline every 10 s.
   where it must (its wait or stand, its goal, a body or a switch zone it may not enter within braking reach), as
   the game brakes for the plan's stop.
 - **Dispatch**: fixed timetables (`TimeTableNext`), or free-slot dispatch (`FFreeSlot`): a train goes to a station of
-  the next terminus group that no train stands at or heads for, the one that docked earliest first. Optional random
+  the next terminus group that no train heads for and no train's body is on (a train still pulling out would have to
+  pass the one sent in), the one that docked earliest first. Optional random
   stays and holds (a train kept docked with no next stop, as Smart Trains keeps one at its consumer).
 
 A scenario fails on a collision, on a moving train without progress for 600 s (a stall), or on a train with fewer legs

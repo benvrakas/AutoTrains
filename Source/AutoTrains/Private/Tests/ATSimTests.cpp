@@ -949,7 +949,8 @@ namespace ATSim
 				// ahead, and its speed.
 				const float Done = static_cast<float>(Train.Odometer - Train.PlanOdometer);
 				float Limit = Train.PlanAt >= 0.0 ? PlanTarget(Train, Now + StepSeconds) - Done : 0.f;
-				if (Train.PlanAt >= 0.0 && Train.Plan.WaitStep != INDEX_NONE && Train.Plan.WaitUntil > Now)
+				// A wait still ahead (step -1, which is also INDEX_NONE, is where it stands now).
+				if (Train.PlanAt >= 0.0 && Train.Plan.WaitUntil > Now)
 				{
 					const float WaitAt = Train.Plan.WaitStep < 0 ? 0.f : EndOfStepAtPlan(Train, Train.Plan.WaitStep) - Train.Plan.WaitShort;
 					Limit = FMath::Min(Limit, WaitAt - Done);

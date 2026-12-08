@@ -579,6 +579,62 @@ namespace ATSim
 			return -1.f;
 		}
 
+		// The game's junction grant (GroupClear): a train enters a switch zone only when no other train's body is on its way
+		// up to where its own body stands clear of the junction group, except one ahead going the same way. The start of
+		// the first zone within Reach it may not enter yet, else -1. [cm]
+		float JunctionGate(int32 Self, float Reach) const
+		{
+			const FTrain& Train = Trains[Self];
+			const FATSippGraph& G = *Net.Graph;
+			for (int32 Index = Train.RouteAt; Index + 1 < Train.Route.Num(); ++Index)
+			{
+				const int32 Joint = G.JointOf[Train.Route[Index]];
+				if (Joint == INDEX_NONE)
+				{
+					continue;
+				}
+				const float At = EndOfStep(Train, Index - Train.RouteAt);
+				const float ZoneStart = At - G.JointFoul[Joint];
+				if (ZoneStart > Reach)
+				{
+					break;
+				}
+				if (ZoneStart <= 0.f)
+				{
+					continue;
+				}
+				float Until = At + G.JointFoul[Joint] + Train.Length;
+				for (int32 Later = Index + 1; Later + 1 < Train.Route.Num(); ++Later)
+				{
+					const int32 Next = G.JointOf[Train.Route[Later]];
+					const float NextAt = EndOfStep(Train, Later - Train.RouteAt);
+					if (Next != INDEX_NONE && NextAt - G.JointFoul[Next] < Until)
+					{
+						Until = FMath::Max(Until, NextAt + G.JointFoul[Next] + Train.Length);
+					}
+					if (NextAt > Until + StopDistance)
+					{
+						break;
+					}
+				}
+				Until = FMath::Min(Until, GoalDistance(Train) + StopShort);
+				for (int32 Other = 0; Other < Trains.Num(); ++Other)
+				{
+					if (Other == Self || FrontIndexOn(Train, Trains[Other]) != INDEX_NONE)
+					{
+						continue;
+					}
+					const float Gap = GapAhead(Train, Trains[Other]);
+					if (Gap >= 0.f && Gap < Until + StopDistance)
+					{
+						return ZoneStart;
+					}
+				}
+				return -1.f;
+			}
+			return -1.f;
+		}
+
 		bool CoversJoint(const FTrain& Train, int32 Joint) const
 		{
 			const FATSippGraph& G = *Net.Graph;
@@ -984,6 +1040,11 @@ namespace ATSim
 				if (Fouled >= 0.f)
 				{
 					Limit = FMath::Min(Limit, Fouled - 100.f);
+				}
+				const float Gate = JunctionGate(Index, FMath::Max(Limit, 0.f) + 1.f);
+				if (Gate >= 0.f)
+				{
+					Limit = FMath::Min(Limit, Gate - 100.f);
 				}
 				const float Max = FMath::Min(Train.Speed + Train.Accel * StepSeconds, Train.Cruise) * StepSeconds;
 				const float Move = FMath::Clamp(Limit, 0.f, Max);

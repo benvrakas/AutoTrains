@@ -1230,11 +1230,18 @@ single track) runs too.
   cycle are no longer ignored by reach (`PlansBefore`). With it the passing-loop layout runs (5 trains, 12 legs each in
   2 h, no stalls).
 
-Open: the wye (three single-track branches to a triangle) still deadlocks with five trains: a train enters a branch
-from the triangle while another pulls out of a station at the branch's far end. When the first planned, the other
-was still in its station's ladder, off its route, and planned after it, so not in its scope; once on the branch they
-meet head-on. A train about to enter a single-track stretch with no passing place has to see trains that will come
-out of it.
+- **The wye's first deadlock was the simulation's.** The sim braked instantly, so a train reached its wait point at
+  cruise speed; the planner then (rightly) found it couldn't stop short of the switch, and the failed plan's stand
+  drove it onto the branch another train was coming out of. The sim now brakes for every place it must stop (as the
+  game brakes for the plan's stop), and its free-slot dispatch sends a train only to a station no train's body is in
+  (sending one to a station whose train is still pulling out onto the same single line makes them swap past each
+  other). With these the 8-train wye runs (16-17 legs each in 2 h).
+- **The slowest pass merged with faster ones.** Search states that pass a track end are merged by speed band (1/32 of
+  top speed, 0.6 m/s at 72 km/h), keeping the one that arrives first. A train braking for a wait 6 m ahead passed the
+  track end before it at 3.6 m/s (full traction) and at 3.1 m/s (full braking); the two shared a band, the faster one
+  stayed, and from it the wait was out of braking reach. The plan failed, the train was moved ahead of the one it
+  waited for, and both drove onto single-track branches the other needed. The slowest pass is the one that keeps every
+  stop in braking reach, so it is now never merged with faster ones (`FState::bBraking` in `KeyOf`).
 
 `FATSippTrain::bTrace` (tests only) makes the search note the moves it left out and why (`FATSippResult::Trace`).
 

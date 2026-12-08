@@ -191,11 +191,13 @@ namespace
 	// one that never clears before any other, else the last; whether it counted only because its train plans first, and
 	// whether it never clears. OffRoute: the way here left the train's route. HasStood: the train stood still at an
 	// earlier state of the plan, so it can't wait here (it waits only where it first stands). GroupFrom/GroupUntil: the
-	// junction group it is in (Move).
+	// junction group it is in (Move). Braking: it passed here at the least speed its brakes allow, the one pass that keeps
+	// every stop in braking reach, so it isn't merged with faster passes (KeyOf).
 	struct FState
 	{
 		bool bOffRoute = false;
 		bool bHasStood = false;
+		bool bBraking = false;
 		int32 Node = INDEX_NONE;
 		int32 Step = -1;
 		int32 Parent = INDEX_NONE;
@@ -665,7 +667,7 @@ namespace
 		{
 			const int32 Where = bFree ? State.Node : State.Step;
 			const uint32 Band = State.bStopped ? 0x80000000u ^ GetTypeHash(FMath::RoundToInt(State.Pos)) : 1u + static_cast<uint32>(FMath::Min(State.Speed / Top * SpeedBands, SpeedBands));
-			return (static_cast<uint64>(static_cast<uint32>(Where)) << 32) | HashCombine(HashCombine(State.Key, Band), State.bHasStood ? 1u : 0u);
+			return (static_cast<uint64>(static_cast<uint32>(Where)) << 32) | HashCombine(HashCombine(State.Key, Band), (State.bHasStood ? 1u : 0u) | (State.bBraking ? 2u : 0u));
 		}
 
 		bool InScope(const FATSippBooking& Booking, bool bFirst) const
@@ -1286,7 +1288,12 @@ namespace
 				}
 				for (const float Speed : Speeds)
 				{
+					const int32 Made = States.Num();
 					Move(Index, Run, NodePos, NodePos, Speed, false, RunAccel, RunBrake);
+					for (int32 Each = Made; Speed == Slowest && Slowest > MinPassSpeed && Each < States.Num(); ++Each)
+					{
+						States[Each].bBraking = true;
+					}
 				}
 			}
 		}

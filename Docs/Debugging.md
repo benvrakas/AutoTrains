@@ -1188,7 +1188,7 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
-## 3.3.0 (in progress): push-pull, found with the offline simulations (Docs/Simulations.md)
+## 3.3.0: push-pull, found with the offline simulations (Docs/Simulations.md)
 
 The IB water line (two dead-end stations at each end of a 100 m single track, 96 m push-pull trains) deadlocked with two
 trains on manual timetables. The simulation reproduced it (and a three-train version) within seconds. Causes, in the

@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.3.0 (beta)
+
+- **Push-pull lines run.** Trains with a locomotive at each end, sharing one track with dead-end stations at both ends,
+  could deadlock: on a water line with two stations at each end of one track, two trains stopped for good. Several
+  planner faults showed up in offline simulations of such lines and are fixed:
+  - A train told to wait in its platform until another had passed drove out anyway and stopped in that train's way.
+  - A train leaving its platform while another was due at the switch ahead could find no plan and stood for good.
+  - A train pulling out slowly was planned as if it cleared the switch at top speed.
+  - A train already rolling past its stop point got no place to stop short of the switch.
+  - A train planned onto the single track a moving train needed to get out of its station.
+  - At a passing loop a train could ignore the other train's plan and drive onto the single track toward it.
+  - A train braking for a wait just ahead could lose that wait from its plan and drive on.
+- The simulated layouts now run without stalls: the water line with one to three trains for 4 hours, nine trains on
+  a 1 km line with five stations at each end, five trains on a line with two passing loops, and eight trains on three
+  branches joined in a triangle.
+- **Timetables on such a line:** two trains whose timetables swap two stations (one going A to B while the other goes
+  B to A) can never pass on one track, whatever the traffic logic does. Give every train the same round of stations,
+  each starting at a different one, or let Smart Trains (0.69.0 or later) dispatch them.
+
 ## 3.2.0 (beta)
 
 - **Trains queue at their station instead of on the main line.** A train waiting for a standing or docked train ahead

@@ -226,7 +226,7 @@ namespace ATSim
 		double DwellMax = 0.0;
 		FRandomStream Rand{1234};
 		// Every plan of this train between these times goes into the events, with its passes. [s]
-		int32 DebugTrain = INDEX_NONE;
+		TSet<int32> DebugTrains;
 		double DebugFrom = 0.0;
 		double DebugTo = 0.0;
 		TArray<FString> Events;
@@ -913,9 +913,10 @@ namespace ATSim
 						Log(TEXT("    trace ") + Line);
 					}
 				}
-				if (Now < 30.0 || (SlotTrain[Slot] == DebugTrain && Now >= DebugFrom && Now <= DebugTo))
+				const bool bDebug = DebugTrains.Contains(SlotTrain[Slot]) && Now >= DebugFrom && Now <= DebugTo;
+				if (Now < 30.0 || bDebug)
 				{
-					if (SlotTrain[Slot] == DebugTrain)
+					if (bDebug)
 					{
 						FString Passes;
 						for (const FATSippPass& Pass : Result.Passes)
@@ -1631,8 +1632,8 @@ bool FATSimLoops::RunTest(const FString& Parameters)
 	FFreeSlot Free;
 	Free.Groups = {West, East};
 	World.Dispatch = Free;
-	World.DebugTrain = 1;
-	World.DebugFrom = 850.0;
+	World.DebugTrains = {1, 3};
+	World.DebugFrom = 893.0;
 	World.DebugTo = 900.0;
 	return Finish(*this, World, TEXT("PassingLoops.FiveTrains"), 7200.0, 6);
 }

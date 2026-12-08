@@ -1132,6 +1132,20 @@ namespace
 				{
 					Move(Index, Run, NodePos, StopAt, 0.f, true, RunAccel, RunBrake);
 				}
+				// Rolling at its start and already past the stop short of this run's end (it pulled off just before its plan
+				// changed): a stop as soon as its brakes allow, short of the first track or switch zone it hasn't entered
+				// (Docs/Debugging.md, "3.3.0").
+				if (State.Step < 0 && !State.bStopped && StopAt - State.Pos < MinMove)
+				{
+					const float SoonEnd = FMath::Max(Train.FirstEnd, State.Pos + MinMove);
+					const int32 SoonJoint = Graph.JointOf[Run[0]];
+					const float SoonEnters = SoonEnd - (SoonJoint != INDEX_NONE ? Graph.JointFoul[SoonJoint] : 0.f);
+					const float SoonStop = State.Pos + FMath::Max(ForcedReach, MinMove);
+					if (SoonStop < SoonEnters && Reaches(SoonStop - State.Pos, 0.f))
+					{
+						Move(Index, FRun(Run.GetData(), 1), SoonEnd, SoonStop, 0.f, true, RunAccel, RunBrake);
+					}
+				}
 				// Short of a crossing zone on the run (not on the goal's track), holding nothing past it.
 				float LinkEnd = State.Step >= 0 ? State.NodePos : 0.f;
 				for (int32 Link = 0; Link < Run.Num(); ++Link)

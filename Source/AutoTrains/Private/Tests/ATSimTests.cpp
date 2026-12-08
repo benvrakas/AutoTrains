@@ -461,7 +461,12 @@ namespace ATSim
 					}
 				}
 			}
-			// The front track's entry switch counts once the body is in its zone (handled above for the track behind it).
+			// The switch ahead of the front, once the front is in its fouling zone.
+			const int32 Ahead = G.JointOf[All[0].Exit];
+			if (Ahead != INDEX_NONE && Train.Body.FrontToEnd < G.JointFoul[Ahead])
+			{
+				Out.Locked.Add(G.JointResource(Ahead));
+			}
 		}
 
 		bool OnJunction(const FTrain& Train) const

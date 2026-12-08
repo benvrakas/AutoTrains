@@ -509,7 +509,8 @@ void AATTrafficSubsystem::UpdateTraffic(float DeltaSeconds)
 		State.LastSpeed = State.Speed;
 		RefreshBrakePlan(State);
 		RefreshTractionPlan(State);
-		State.StoppedSeconds = State.Speed < 100.f ? State.StoppedSeconds + DeltaSeconds : 0.f;
+		// Standing time not counting a dock, which is a stop on purpose.
+		State.StoppedSeconds = State.Speed < 100.f && !(Train && Train->IsDocked()) ? State.StoppedSeconds + DeltaSeconds : 0.f;
 		if (State.GhostUntil >= 0.0)
 		{
 			State.GhostLeft -= State.Speed * DeltaSeconds;
@@ -1712,17 +1713,22 @@ void AATTrafficSubsystem::LogDeadlocks()
 	// by hand (BLOCKED). Each is logged when it first shows up, with the trains whose chains end at it; a stuck train
 	// looks for another way at once.
 	auto IsWaiting = [this](const FATTrafficTrain* State) { return State && State->bManaged && State->WaitingSeconds >= ATTuning::DeadlockWaitSeconds; };
-	auto IsUndriven = [](const FATTrafficTrain* State)
+	// Standing in a station, docked or not, a train is at a stop on purpose: never passed through.
+	auto IsInStation = [](const FATTrafficTrain* State)
+	{
+		return State && State->Vehicles.ContainsByPredicate([](const FATVehicleSpot& Vehicle) { return Vehicle.Track && Vehicle.Track->GetIsOwnedByPlatform(); });
+	};
+	auto IsUndriven = [&IsInStation](const FATTrafficTrain* State)
 	{
 		const AFGTrain* Train = State ? State->Train.Get() : nullptr;
-		return Train && !State->bManaged && !Train->IsDocked() && !Train->IsSelfDrivingEnabled();
+		return Train && !State->bManaged && !Train->IsDocked() && !Train->IsSelfDrivingEnabled() && !IsInStation(State);
 	};
 	// Self-driving and standing still that long, not docked and not waiting for anything: nothing in traffic holds it,
 	// so it holds the others for good (no timetable, no path, a stop it can't reach; Docs/Debugging.md, "2.1.0").
-	auto IsIdle = [this, &IsWaiting](const FATTrafficTrain* State)
+	auto IsIdle = [this, &IsWaiting, &IsInStation](const FATTrafficTrain* State)
 	{
 		const AFGTrain* Train = State ? State->Train.Get() : nullptr;
-		return Train && Train->IsSelfDrivingEnabled() && !Train->IsDocked() && !IsWaiting(State) && State->Speed < 100.f
+		return Train && Train->IsSelfDrivingEnabled() && !Train->IsDocked() && !IsInStation(State) && !IsWaiting(State) && State->Speed < 100.f
 			&& State->StoppedSeconds >= ATTuning::DeadlockWaitSeconds && State->GhostUntil < 0.0;
 	};
 	TMap<const FATTrafficTrain*, TArray<FString>> BehindOf;

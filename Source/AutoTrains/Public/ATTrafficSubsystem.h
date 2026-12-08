@@ -765,8 +765,14 @@ private:
 	const FATTrafficTrain* FindVehicleWithin(const FATTrafficTrain& State, float Until, const TArray<const FATTrafficTrain*>* Skip = nullptr) const;
 	// The train that keeps State out of a junction group it stands clear of at GroupEnd [cm from the front]: the nearest
 	// with a vehicle on its path up to there and its stop distance, except trains ahead going the same way through it
-	// (IsLeaderThrough), which it follows; those go into OutFollowed. Nullptr if none.
-	const FATTrafficTrain* FindJunctionBlocker(const FATTrafficTrain& State, float GroupEnd, TArray<const FATTrafficTrain*>* OutFollowed = nullptr) const;
+	// (IsLeaderThrough), which it follows; those go into OutFollowed. Nullptr if none. With OutStandAt, a standing train it
+	// may queue behind inside the group (GetQueueStand) is no blocker either: OutStandAt is where its front stands then
+	// [cm], else -1.
+	const FATTrafficTrain* FindJunctionBlocker(const FATTrafficTrain& State, float GroupEnd, TArray<const FATTrafficTrain*>* OutFollowed = nullptr,
+		float* OutStandAt = nullptr) const;
+	// Where State's front stands queued behind Leader, a train standing (or docked) ahead on its route [cm], if no other
+	// train has a switch or crossing zone booked that its body would stand on there; -1 if not (Docs/Debugging.md, "3.2.0").
+	float GetQueueStand(const FATTrafficTrain& State, const FATTrafficTrain& Leader) const;
 	// Other is a managed train ahead of State on its route going the same way, moving, with every vehicle on State's
 	// route, and may drive far enough that its rear clears GroupEnd (Docs/Debugging.md, "3.1.0").
 	bool IsLeaderThrough(const FATTrafficTrain& State, const FATTrafficTrain& Other, float GroupEnd) const;

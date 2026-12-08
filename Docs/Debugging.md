@@ -1188,6 +1188,29 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 3.2.0: queue behind a standing train inside a junction group; station stops never passed through
+
+IB server 2026-12-08 01:55 CST, Titan Forest Aluminum Ingot In 1: the station's branch leaves the main line at a
+switch, meets a second approach 31 m on, and splits to the In and Out stations 45 m after that; the In and Out
+branches foul each other for 26 m, and 57 m of track lead to the platforms. A 5-car train (80 m) waiting for a docked
+3-car train had 63 m between that foul end and the docked train's rear, so it could never stand clear of the group:
+GroupClear and FindPhysicalHold held it before the first switch, on the main line, for 70 s.
+
+- `GetQueueStand`: a train standing (below `StandingSpeed`) or docked, with every vehicle on the waiting train's route,
+  gives a stand point its stop distance behind it. It is used only if no other train (bookings, `mBookings`, any time)
+  has a switch or crossing zone the waiting body would cover there (`QueueCoverReach` bounds the walk). Then
+  `FindJunctionBlocker` with `OutStandAt` returns no blocker: `GroupClear` gives the group up to the stand point, and
+  `FindPhysicalHold` holds the train only once it stands within `Close` of it. Only the first train in the way counts
+  (no moving leaders followed before it).
+- The trade: a switch it stands on is closed to others until it moves on; a train planned over it later plans round
+  the standing booking. Before, the main line was closed instead.
+- `IsUndriven` and `IsIdle` skip trains with a vehicle on a platform track (`GetIsOwnedByPlatform`): a train standing
+  in a station is at a stop on purpose (Smart Trains 0.67.0 keeps a train waiting at its consumer undocked, autopilot
+  off). `StoppedSeconds` no longer counts docked time; IDLE reports came from it at the moment a train undocked.
+
+Watch: trains standing with their rear on a switch behind a docked train (expected now), `booked first on` waits at
+switches of station approaches, PASSED THROUGH lines naming a train in a station (should be none).
+
 ## 3.1.0: keep moving: held-up trains pass through; following through junctions; junctions given late
 
 The user's decision (2026-12-08), for the beta: trains still plan as if they can't pass through each other, but a

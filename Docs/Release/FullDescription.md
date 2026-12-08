@@ -123,10 +123,12 @@ doesn't cost frame time.
   without freight platforms, where the game lets a train go at once, no stay is planned.
 - **Never stuck in a junction.** A train only drives into a junction (a switch, a crossing, or several close
   together) when the way on to where its whole body is clear of it is free right then, as at a path signal, or a
-  train ahead going the same way is driving through and it can follow, and never stops with any part of it on a
-  switch or crossing: it waits before the junction, so the other line stays free. A train is given a junction only
-  shortly before it would have to brake for it, so trains crossing or turning in can use the gaps. A train queueing
-  behind a standing one stops right behind it, short of any switch or crossing.
+  train ahead going the same way is driving through and it can follow: it waits before the junction, so the other
+  line stays free. A train is given a junction only shortly before it would have to brake for it, so trains crossing
+  or turning in can use the gaps. A train queueing behind a standing or docked one (for example for its station)
+  pulls in right behind it, even onto a switch or crossing, as long as no other train is planned over that switch or
+  crossing; otherwise it waits before the junction. So it doesn't wait out on the main line when the station's own
+  approach is free.
 - **Brakes it can trust.** Each train measures how hard it really brakes and accelerates at each speed, with the
   slope taken out, and plans with that. Stopping distances and stop points add the slope of the track ahead, so trains
   stop where planned downhill and aren't held back uphill. If a train still can't stop in time, the mod brakes it

@@ -38,6 +38,8 @@ namespace
 	constexpr float JunctionFollowSpeed = 300.f;
 	// Most trains in a row followed into one junction group.
 	constexpr int32 JunctionFollowMost = 4;
+	// The farthest a switch fouls from its point (JointFoulMax), for what a standing body covers. [cm]
+	constexpr float QueueCoverReach = 15000.f;
 	// A switch or crossing zone is given no earlier than this long before the train must start braking for it. [s]
 	constexpr float JunctionGrantSeconds = 2.f;
 	// Least time between two log lines about a stuck train's route searches that found nothing. [s]
@@ -853,13 +855,96 @@ bool AATTrafficSubsystem::IsLeaderThrough(const FATTrafficTrain& State, const FA
 	return Gap >= 0.f && Gap + Other.LastAuthorityDistance >= GroupEnd + GetStopDistance();
 }
 
-const FATTrafficTrain* AATTrafficSubsystem::FindJunctionBlocker(const FATTrafficTrain& State, float GroupEnd, TArray<const FATTrafficTrain*>* OutFollowed) const
+float AATTrafficSubsystem::GetQueueStand(const FATTrafficTrain& State, const FATTrafficTrain& Leader) const
 {
+	const AFGTrain* LeaderTrain = Leader.Train.Get();
+	if (!LeaderTrain || (Leader.Speed >= StandingSpeed && !LeaderTrain->IsDocked()) || Leader.Vehicles.Num() == 0)
+	{
+		return -1.f;
+	}
+	for (const FATVehicleSpot& Vehicle : Leader.Vehicles)
+	{
+		if (!State.RouteIndexOf.Contains(Vehicle.Track))
+		{
+			return -1.f;
+		}
+	}
+	const float Gap = GetGapToVehicles(State.Train.Get(), State, Leader);
+	const float StandAt = Gap - GetStopDistance();
+	if (Gap < 0.f || StandAt <= 0.f)
+	{
+		return -1.f;
+	}
+	const float Rear = StandAt - State.Length;
+	auto IsBookedByOthers = [&](const FResourceKey& Key)
+	{
+		if (const TArray<FBooking>* Bookings = mBookings.Find(Key))
+		{
+			for (const FBooking& Booking : *Bookings)
+			{
+				if (Booking.Owner != State.Train.Get() && Booking.Owner != LeaderTrain)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+	for (int32 Step = 0; Step < State.Route.Num(); ++Step)
+	{
+		const FATRouteStep& Each = State.Route[Step];
+		const float Begin = Each.EndDistance - Each.Track->GetLength() - State.FrontAhead;
+		if (Begin > StandAt + QueueCoverReach)
+		{
+			break;
+		}
+		const int32 Joint = Step > 0 ? GetJoint(State.Route[Step - 1].Exit) : INDEX_NONE;
+		if (Joint != INDEX_NONE)
+		{
+			const float Foul = GetJointFoulDistance(Joint);
+			FResourceKey Key;
+			Key.Joint = Joint;
+			if (Begin - Foul < StandAt && Begin + Foul > Rear && IsBookedByOthers(Key))
+			{
+				return -1.f;
+			}
+		}
+		for (const FATZone& Zone : GetZones(Each.Track))
+		{
+			float From = 0.f;
+			float To = 0.f;
+			GetZoneAlong(Zone, Each.Track, Each.Exit, From, To);
+			FResourceKey Key;
+			Key.Crossing = Zone.Crossing;
+			if (Begin + From < StandAt && Begin + To > Rear && IsBookedByOthers(Key))
+			{
+				return -1.f;
+			}
+		}
+	}
+	return StandAt;
+}
+
+const FATTrafficTrain* AATTrafficSubsystem::FindJunctionBlocker(const FATTrafficTrain& State, float GroupEnd, TArray<const FATTrafficTrain*>* OutFollowed,
+	float* OutStandAt) const
+{
+	if (OutStandAt)
+	{
+		*OutStandAt = -1.f;
+	}
 	const float Reach = GroupEnd + GetStopDistance();
 	TArray<const FATTrafficTrain*> Skip;
 	for (int32 Leaders = 0; Leaders < JunctionFollowMost; ++Leaders)
 	{
 		const FATTrafficTrain* InWay = FindVehicleWithin(State, Reach, &Skip);
+		if (InWay && OutStandAt && Skip.Num() == 0)
+		{
+			*OutStandAt = GetQueueStand(State, *InWay);
+			if (*OutStandAt >= 0.f)
+			{
+				return nullptr;
+			}
+		}
 		if (!InWay || !IsLeaderThrough(State, *InWay, GroupEnd))
 		{
 			return InWay;
@@ -974,7 +1059,10 @@ const FATTrafficTrain* AATTrafficSubsystem::FindPhysicalHold(const FATTrafficTra
 		}
 		if (JunctionAt <= Close)
 		{
-			return FindJunctionBlocker(State, GetGroupEnd(State, Step, JunctionAt));
+			// Queued behind a standing train inside the group: held only once it stands right behind it.
+			float StandAt = -1.f;
+			const FATTrafficTrain* Blocker = FindJunctionBlocker(State, GetGroupEnd(State, Step, JunctionAt), nullptr, &StandAt);
+			return Blocker || StandAt < 0.f || StandAt > Close ? Blocker : FindVehicleWithin(State, Close);
 		}
 		if (JunctionAt < MAX_flt)
 		{
@@ -1073,9 +1161,11 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 		{
 			return true;
 		}
-		const float Until = GetGroupEnd(State, From, JunctionAt);
+		float StandAt = -1.f;
 		TArray<const FATTrafficTrain*> Leaders;
-		const FATTrafficTrain* InWay = FindJunctionBlocker(State, Until, &Leaders);
+		const FATTrafficTrain* InWay = FindJunctionBlocker(State, GetGroupEnd(State, From, JunctionAt), &Leaders, &StandAt);
+		// Queued behind a standing train inside the group: given up to where it stands.
+		const float Until = StandAt >= 0.f ? FMath::Min(GetGroupEnd(State, From, JunctionAt), StandAt) : GetGroupEnd(State, From, JunctionAt);
 		for (const FATTrafficTrain* Leader : Leaders)
 		{
 			State.FollowedTrains.Add(Leader->Train);

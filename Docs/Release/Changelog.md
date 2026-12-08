@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.2.0 (beta)
+
+- **Trains queue at their station instead of on the main line.** A train waiting for a standing or docked train ahead
+  (for example one unloading at the station it is heading for) waited before the whole junction in front of that
+  station if it couldn't stand clear of every switch there, which could be out on the main line. It now pulls in right
+  behind the standing train, even onto a switch, when no other train is planned over the switches it would stand on.
+- **Trains standing in a station are never passed through.** A train standing in a station with its autopilot off
+  (for example one Smart Trains keeps waiting at its factory) counted as parked, and a train queueing behind it could
+  pass through it. A stop in a station is now treated like a dock.
+- **Fewer false "IDLE" reports.** Time spent docked no longer counts as standing idle, so a train that has just left
+  its station after unloading isn't reported as having stood idle for the whole dock.
+
 ## 3.1.0 (beta)
 
 - **Trains keep moving.** Trains still plan never to meet, but when a plan goes wrong a train no longer stands and

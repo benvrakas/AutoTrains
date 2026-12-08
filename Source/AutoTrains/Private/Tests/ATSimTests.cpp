@@ -1,0 +1,1370 @@
+// Offline traffic simulations: the real planner (ATSipp::Run) every cycle, on track networks built as plain data, with a
+// simplified game side (Docs/Simulations.md): trains follow their plans, dock at stations, push-pull trains leave the
+// way their next stop lies. Each scenario runs for a set time and fails on a collision or a train that stops making
+// progress. Run in the editor: sfmod test AutoTrains ("AutoTrains.Sim." tests); reports in Saved/Logs/ATSim/.
+
+#include "CoreMinimal.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "ATSipp.h"
+#include "HAL/PlatformTime.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+
+namespace ATSim
+{
+	constexpr EAutomationTestFlags SimTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
+	// Sim step, planning cycle and the progress limit. [s]
+	constexpr double StepSeconds = 0.5;
+	constexpr double CycleSeconds = 1.0;
+	constexpr double StallSeconds = 600.0;
+	// How far short of a station's end a train stops, and the gap kept behind another train's body. [cm]
+	constexpr float StopShort = 100.f;
+	constexpr float StopDistance = 1000.f;
+	constexpr float StandingSpeed = 50.f;
+
+	// A track network: track T has connection 2T at its start and 2T+1 at its end.
+	struct FNet
+	{
+		TSharedRef<FATSippGraph, ESPMode::ThreadSafe> Graph = MakeShared<FATSippGraph, ESPMode::ThreadSafe>();
+		TArray<bool> Platform;
+		TArray<FString> Names;
+
+		static int32 Start(int32 Track) { return 2 * Track; }
+		static int32 End(int32 Track) { return 2 * Track + 1; }
+
+		int32 AddTrack(float Metres, const FString& Name = FString(), bool bPlatform = false)
+		{
+			FATSippGraph& G = *Graph;
+			const int32 Track = G.Length.Add(Metres * 100.f);
+			G.ZonesOf.AddDefaulted();
+			Platform.Add(bPlatform);
+			Names.Add(Name.IsEmpty() ? FString::Printf(TEXT("T%d"), Track) : Name);
+			for (int32 Side = 0; Side < 2; ++Side)
+			{
+				G.TrackOf.Add(Track);
+				G.OppositeOf.Add(2 * Track + 1 - Side);
+				G.JointOf.Add(INDEX_NONE);
+				G.FoulOf.Add(0.f);
+				G.StopMarginOf.Add(0.f);
+				G.OneWay.Add(false);
+				G.Attached.AddDefaulted();
+				G.Through.Add(INDEX_NONE);
+				G.ZOf.Add(0.f);
+				G.AtEnd.Add(Side == 1);
+			}
+			return Track;
+		}
+
+		void Join(int32 A, int32 B)
+		{
+			Graph->Attached[A].AddUnique(B);
+			Graph->Attached[B].AddUnique(A);
+		}
+
+		// Tracks joined end to start in a row, from connection From on (INDEX_NONE: a free start); returns them.
+		TArray<int32> Line(int32 From, int32 Count, float Metres, const FString& Name = FString(), bool bPlatform = false)
+		{
+			TArray<int32> Tracks;
+			for (int32 Index = 0; Index < Count; ++Index)
+			{
+				Tracks.Add(AddTrack(Metres, Name.IsEmpty() ? FString() : FString::Printf(TEXT("%s.%d"), *Name, Index), bPlatform));
+				const int32 Prev = Index > 0 ? End(Tracks[Index - 1]) : From;
+				if (Prev != INDEX_NONE)
+				{
+					Join(Prev, Start(Tracks[Index]));
+				}
+			}
+			return Tracks;
+		}
+
+		// Switch joints where three or more tracks meet, as the game finds them; FoulMetres for each.
+		void Finalize(float FoulMetres)
+		{
+			FATSippGraph& G = *Graph;
+			const int32 Count = G.TrackOf.Num();
+			TArray<int32> Parent;
+			Parent.SetNum(Count);
+			for (int32 Index = 0; Index < Count; ++Index)
+			{
+				Parent[Index] = Index;
+			}
+			TFunction<int32(int32)> Find = [&](int32 X) { return Parent[X] == X ? X : Parent[X] = Find(Parent[X]); };
+			TArray<bool> InJoint;
+			InJoint.Init(false, Count);
+			for (int32 Index = 0; Index < Count; ++Index)
+			{
+				TSet<int32> Members;
+				Members.Add(Index);
+				for (const int32 Facing : G.Attached[Index])
+				{
+					Members.Add(Facing);
+					for (const int32 Beside : G.Attached[Facing])
+					{
+						Members.Add(Beside);
+					}
+				}
+				TSet<int32> Tracks;
+				for (const int32 Member : Members)
+				{
+					Tracks.Add(G.TrackOf[Member]);
+				}
+				if (Tracks.Num() <= 2)
+				{
+					continue;
+				}
+				for (const int32 Member : Members)
+				{
+					InJoint[Member] = true;
+					Parent[Find(Member)] = Find(Index);
+				}
+			}
+			TMap<int32, int32> JointOfRoot;
+			G.JointFoul.Reset();
+			for (int32 Index = 0; Index < Count; ++Index)
+			{
+				if (!InJoint[Index])
+				{
+					G.StopMarginOf[Index] = StopDistance;
+					continue;
+				}
+				int32* Joint = JointOfRoot.Find(Find(Index));
+				if (!Joint)
+				{
+					Joint = &JointOfRoot.Add(Find(Index), G.JointFoul.Add(FoulMetres * 100.f));
+				}
+				G.JointOf[Index] = *Joint;
+				G.FoulOf[Index] = FoulMetres * 100.f;
+				G.StopMarginOf[Index] = FoulMetres * 100.f + StopDistance;
+			}
+			G.MaxJointFoul = FoulMetres * 100.f;
+			G.NumCrossings = 0;
+			G.StopDistance = StopDistance;
+		}
+
+		float Len(int32 Track) const { return Graph->Length[Track]; }
+		int32 TrackOf(int32 Node) const { return Graph->TrackOf[Node]; }
+		int32 Opposite(int32 Node) const { return Graph->OppositeOf[Node]; }
+	};
+
+	struct FStation
+	{
+		FString Name;
+		// The connection the front stops at (the station's far end), and the tracks the station stands on.
+		int32 StopNode = INDEX_NONE;
+		TArray<int32> Tracks;
+	};
+
+	// Where a train stands: the connection it leaves each track through, rear track first, and how far its front is from
+	// the end of the front track.
+	struct FBody
+	{
+		TArray<int32> Exits;
+		float FrontToEnd = 0.f;
+	};
+
+	enum class EPhase : uint8
+	{
+		Docked,
+		Moving,
+	};
+
+	struct FTrain
+	{
+		FString Name;
+		float Length = 0.f;
+		float Cruise = 2000.f;
+		float Accel = 60.f;
+		float Brake = 100.f;
+		bool bPushPull = true;
+		FBody Body;
+		EPhase Phase = EPhase::Docked;
+		float Speed = 0.f;
+		double Odometer = 0.0;
+		// The leg: its route (exits, from the front track at the leg's start) and the index of the front track in it.
+		TArray<int32> Route;
+		int32 RouteAt = 0;
+		int32 Goal = INDEX_NONE;
+		int32 At = INDEX_NONE;
+		double DwellEnd = 0.0;
+		double LegStart = 0.0;
+		// Its plan: when it was made, the odometer then, and the result.
+		double PlanAt = -1.0;
+		double PlanOdometer = 0.0;
+		FATSippResult Plan;
+		TArray<int32> PlanRoute;
+		TSet<int32> MovedAheadOf;
+		TArray<int32> WaitsFor;
+		// Timetable (station indices, cyclic), the next stop in it, and the stats.
+		TArray<int32> TimeTable;
+		int32 NextStop = 0;
+		int32 Legs = 0;
+		double LastProgress = 0.0;
+		double LongestLeg = 0.0;
+		double LongestWait = 0.0;
+		double DockedAt = 0.0;
+		int32 PlanFailures = 0;
+	};
+
+	// Picks a docked train's next station (INDEX_NONE: it waits where it is and asks again).
+	using FDispatch = TFunction<int32(const struct FWorld&, int32 Train)>;
+
+	struct FWorld
+	{
+		FNet Net;
+		TArray<FStation> Stations;
+		TArray<FTrain> Trains;
+		FDispatch Dispatch;
+		double Now = 0.0;
+		double Dwell = 30.0;
+		TArray<FString> Events;
+		FString Timeline;
+		int32 Collisions = 0;
+		int32 Stalls = 0;
+		int32 Cycles = 0;
+		double PlanMs = 0.0;
+		// The bookings left by the last cycle, by train.
+		struct FKept
+		{
+			int32 Train = INDEX_NONE;
+			int32 Resource = INDEX_NONE;
+			FATSippBooking Booking;
+		};
+		TArray<FKept> Kept;
+
+		int32 AddStation(const FString& Name, const TArray<int32>& Tracks, int32 StopNode)
+		{
+			FStation Station;
+			Station.Name = Name;
+			Station.Tracks = Tracks;
+			Station.StopNode = StopNode;
+			return Stations.Add(Station);
+		}
+
+		void Log(const FString& Text)
+		{
+			Events.Add(FString::Printf(TEXT("%7.1f %s"), Now, *Text));
+		}
+
+		// Each body track with the distances from the front to its exit end and its entry end. [cm]
+		struct FSpan
+		{
+			int32 Track = INDEX_NONE;
+			int32 Exit = INDEX_NONE;
+			float ExitAt = 0.f;
+			float EntryAt = 0.f;
+		};
+		TArray<FSpan> Spans(const FTrain& Train) const
+		{
+			TArray<FSpan> Out;
+			float ExitAt = -Train.Body.FrontToEnd;
+			for (int32 Index = Train.Body.Exits.Num() - 1; Index >= 0; --Index)
+			{
+				const int32 Exit = Train.Body.Exits[Index];
+				FSpan Span;
+				Span.Track = Net.TrackOf(Exit);
+				Span.Exit = Exit;
+				Span.ExitAt = ExitAt;
+				Span.EntryAt = ExitAt + Net.Len(Span.Track);
+				Out.Add(Span);
+				ExitAt = Span.EntryAt;
+			}
+			return Out;
+		}
+
+		// A track's covered part, from its start connection [cm].
+		static void Covered(const FSpan& Span, float Length, float TrackLength, float& OutFrom, float& OutTo)
+		{
+			// Along the train: front side ExitAt, rear side EntryAt; clipped to the body [0, Length].
+			const float A = FMath::Max(Span.ExitAt, 0.f);
+			const float B = FMath::Min(Span.EntryAt, Length);
+			// Exit at the track's end (odd connection): distance d from the front is TrackLength - (d - ExitAt).
+			const bool bExitAtEnd = Span.Exit % 2 == 1;
+			const float P = bExitAtEnd ? TrackLength - (A - Span.ExitAt) : A - Span.ExitAt;
+			const float Q = bExitAtEnd ? TrackLength - (B - Span.ExitAt) : B - Span.ExitAt;
+			OutFrom = FMath::Min(P, Q);
+			OutTo = FMath::Max(P, Q);
+		}
+
+		void TrimRear(FTrain& Train) const
+		{
+			const TArray<FSpan> All = Spans(Train);
+			int32 Keep = 0;
+			for (const FSpan& Span : All)
+			{
+				++Keep;
+				if (Span.EntryAt >= Train.Length)
+				{
+					break;
+				}
+			}
+			while (Train.Body.Exits.Num() > Keep)
+			{
+				Train.Body.Exits.RemoveAt(0);
+			}
+		}
+
+		void Reverse(FTrain& Train) const
+		{
+			const TArray<FSpan> All = Spans(Train);
+			const float NewFrontToEnd = All.Last().EntryAt - Train.Length;
+			// Rear first: the old front track, the other way round; the old rear track is now the front track.
+			TArray<int32> Exits;
+			for (int32 Index = Train.Body.Exits.Num() - 1; Index >= 0; --Index)
+			{
+				Exits.Add(Net.Opposite(Train.Body.Exits[Index]));
+			}
+			Train.Body.Exits = Exits;
+			Train.Body.FrontToEnd = FMath::Max(NewFrontToEnd, 0.f);
+		}
+
+		// Shortest route from the front (its track's exit) to the station's stop: exits from the front track on.
+		bool FindRoute(const FBody& Body, int32 StationIndex, TArray<int32>& OutRoute, float& OutLength) const
+		{
+			const FATSippGraph& G = *Net.Graph;
+			const int32 Goal = Stations[StationIndex].StopNode;
+			const int32 First = Body.Exits.Last();
+			TMap<int32, float> Best;
+			TMap<int32, int32> From;
+			TArray<TPair<float, int32>> Open;
+			Best.Add(First, Body.FrontToEnd);
+			Open.Add({Body.FrontToEnd, First});
+			while (Open.Num() > 0)
+			{
+				int32 Pick = 0;
+				for (int32 Index = 1; Index < Open.Num(); ++Index)
+				{
+					if (Open[Index].Key < Open[Pick].Key)
+					{
+						Pick = Index;
+					}
+				}
+				const TPair<float, int32> Here = Open[Pick];
+				Open.RemoveAtSwap(Pick);
+				if (Here.Key > Best.FindRef(Here.Value))
+				{
+					continue;
+				}
+				if (Here.Value == Goal)
+				{
+					OutRoute.Reset();
+					for (int32 Node = Goal; Node != INDEX_NONE; Node = From.Contains(Node) ? From[Node] : INDEX_NONE)
+					{
+						OutRoute.Insert(Node, 0);
+					}
+					OutLength = Here.Key;
+					return true;
+				}
+				if (G.OneWay[Here.Value])
+				{
+					continue;
+				}
+				for (const int32 Entry : G.Attached[Here.Value])
+				{
+					const int32 Exit = G.OppositeOf[Entry];
+					const float Cost = Here.Key + G.Length[G.TrackOf[Entry]];
+					if (!Best.Contains(Exit) || Cost < Best[Exit])
+					{
+						Best.Add(Exit, Cost);
+						From.Add(Exit, Here.Value);
+						Open.Add({Cost, Exit});
+					}
+				}
+			}
+			return false;
+		}
+
+		// The next leg for a train at a stop: its route, turning round first if it is push-pull and that way is shorter.
+		bool StartLeg(int32 Index, int32 StationIndex)
+		{
+			FTrain& Train = Trains[Index];
+			TArray<int32> Ahead;
+			float AheadLength = MAX_flt;
+			const bool bAhead = FindRoute(Train.Body, StationIndex, Ahead, AheadLength);
+			TArray<int32> Back;
+			float BackLength = MAX_flt;
+			bool bBack = false;
+			FTrain Turned = Train;
+			if (Train.bPushPull)
+			{
+				Reverse(Turned);
+				bBack = FindRoute(Turned.Body, StationIndex, Back, BackLength);
+			}
+			if (!bAhead && !bBack)
+			{
+				Log(FString::Printf(TEXT("%s: no route to %s"), *Train.Name, *Stations[StationIndex].Name));
+				return false;
+			}
+			if (bBack && (!bAhead || BackLength < AheadLength))
+			{
+				Train.Body = Turned.Body;
+				Train.Route = Back;
+			}
+			else
+			{
+				Train.Route = Ahead;
+			}
+			Train.RouteAt = 0;
+			Train.Goal = StationIndex;
+			return true;
+		}
+
+		// Distance from the front now to the end of route step Step (its exit). [cm]
+		float EndOfStep(const FTrain& Train, int32 Steps) const
+		{
+			float Distance = Train.Body.FrontToEnd;
+			for (int32 Index = Train.RouteAt + 1; Index <= Train.RouteAt + Steps; ++Index)
+			{
+				Distance += Net.Len(Net.TrackOf(Train.Route[Index]));
+			}
+			return Distance;
+		}
+
+		float GoalDistance(const FTrain& Train) const
+		{
+			return EndOfStep(Train, Train.Route.Num() - 1 - Train.RouteAt) - StopShort;
+		}
+
+		// What the train's body covers behind its front track, as the planner's tail, and the resources it stands on.
+		void FillBody(const FTrain& Train, FATSippTrain& Out) const
+		{
+			const FATSippGraph& G = *Net.Graph;
+			const TArray<FSpan> All = Spans(Train);
+			Out.Locked.Add(All[0].Track);
+			for (int32 Index = 1; Index < All.Num(); ++Index)
+			{
+				const FSpan& Span = All[Index];
+				FATSippPass Tail;
+				Tail.Resource = Span.Track;
+				Tail.Exit = Span.Exit;
+				Tail.EnterAt = -1.f;
+				Tail.ClearAt = Train.Length - Span.ExitAt;
+				Out.Tail.Add(Tail);
+				Out.Locked.Add(Span.Track);
+				// The switch between this track and the one ahead of it, if the body is within its fouling zone.
+				const int32 Joint = G.JointOf[Span.Exit];
+				if (Joint != INDEX_NONE)
+				{
+					const float Foul = G.JointFoul[Joint];
+					if (Span.ExitAt - Foul < Train.Length)
+					{
+						FATSippPass JointTail;
+						JointTail.Resource = G.JointResource(Joint);
+						JointTail.Exit = All[Index - 1].Exit;
+						JointTail.Via = Span.Exit;
+						JointTail.EnterAt = -1.f;
+						JointTail.ClearAt = Train.Length - (Span.ExitAt - Foul);
+						Out.Tail.Add(JointTail);
+						Out.Locked.Add(JointTail.Resource);
+					}
+				}
+			}
+			// The front track's entry switch counts once the body is in its zone (handled above for the track behind it).
+		}
+
+		bool OnJunction(const FTrain& Train) const
+		{
+			const FATSippGraph& G = *Net.Graph;
+			const TArray<FSpan> All = Spans(Train);
+			for (int32 Index = 1; Index < All.Num(); ++Index)
+			{
+				const int32 Joint = G.JointOf[All[Index].Exit];
+				if (Joint != INDEX_NONE && All[Index].ExitAt - G.JointFoul[Joint] < Train.Length && All[Index].ExitAt + G.JointFoul[Joint] > 0.f)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		// Other's front on Train's route ahead, going the same way: the route index, else INDEX_NONE.
+		int32 FrontIndexOn(const FTrain& Train, const FTrain& Other) const
+		{
+			if (Train.Phase != EPhase::Moving && Train.Phase != EPhase::Docked)
+			{
+				return INDEX_NONE;
+			}
+			const int32 OtherFront = Other.Body.Exits.Last();
+			for (int32 Index = Train.RouteAt; Index < Train.Route.Num(); ++Index)
+			{
+				if (Train.Route[Index] == OtherFront)
+				{
+					return Index > Train.RouteAt || Other.Body.FrontToEnd < Train.Body.FrontToEnd ? Index : INDEX_NONE;
+				}
+			}
+			return INDEX_NONE;
+		}
+
+		// Gap from Train's front to the nearest point of another body along its route, else -1. [cm]
+		float GapAhead(const FTrain& Train, const FTrain& Other, int32 MaxSteps = 64) const
+		{
+			const TArray<FSpan> OtherSpans = Spans(Other);
+			float Best = -1.f;
+			float StepStart = -(Net.Len(Net.TrackOf(Train.Route[Train.RouteAt])) - Train.Body.FrontToEnd);
+			for (int32 Index = Train.RouteAt; Index < Train.Route.Num() && Index < Train.RouteAt + MaxSteps; ++Index)
+			{
+				const int32 Exit = Train.Route[Index];
+				const int32 Track = Net.TrackOf(Exit);
+				const float TrackLength = Net.Len(Track);
+				for (const FSpan& Span : OtherSpans)
+				{
+					if (Span.Track != Track)
+					{
+						continue;
+					}
+					float From = 0.f;
+					float To = 0.f;
+					Covered(Span, Other.Length, TrackLength, From, To);
+					// Along Train's way on this track: distance from its entry end.
+					const bool bExitAtEnd = Exit % 2 == 1;
+					const float Near = bExitAtEnd ? From : TrackLength - To;
+					const float Far = bExitAtEnd ? To : TrackLength - From;
+					const float At = StepStart + Near;
+					if (StepStart + Far > 0.f)
+					{
+						const float Gap = FMath::Max(At, 0.f);
+						if (Best < 0.f || Gap < Best)
+						{
+							Best = Gap;
+						}
+					}
+				}
+				if (Best >= 0.f)
+				{
+					return Best;
+				}
+				StepStart += TrackLength;
+			}
+			return Best;
+		}
+
+		// A switch's fouling zone ahead that another body is within: the distance to the zone's start, else -1. [cm]
+		float FouledJointAhead(int32 Self, float Reach) const
+		{
+			const FTrain& Train = Trains[Self];
+			const FATSippGraph& G = *Net.Graph;
+			for (int32 Index = Train.RouteAt; Index + 1 < Train.Route.Num(); ++Index)
+			{
+				const float At = EndOfStep(Train, Index - Train.RouteAt);
+				const int32 Joint = G.JointOf[Train.Route[Index]];
+				if (At - (Joint != INDEX_NONE ? G.JointFoul[Joint] : 0.f) > Reach)
+				{
+					break;
+				}
+				if (Joint == INDEX_NONE)
+				{
+					continue;
+				}
+				for (int32 Other = 0; Other < Trains.Num(); ++Other)
+				{
+					if (Other != Self && CoversJoint(Trains[Other], Joint))
+					{
+						return FMath::Max(At - G.JointFoul[Joint], 0.f);
+					}
+				}
+			}
+			return -1.f;
+		}
+
+		bool CoversJoint(const FTrain& Train, int32 Joint) const
+		{
+			const FATSippGraph& G = *Net.Graph;
+			const TArray<FSpan> All = Spans(Train);
+			const float Foul = G.JointFoul[Joint];
+			for (int32 Index = 0; Index < All.Num(); ++Index)
+			{
+				// The switch at this track's exit and at its entry.
+				const int32 AtExit = G.JointOf[All[Index].Exit];
+				const int32 AtEntry = G.JointOf[Net.Opposite(All[Index].Exit)];
+				if (AtExit == Joint && All[Index].ExitAt + Foul > 0.f && All[Index].ExitAt - Foul < Train.Length)
+				{
+					return true;
+				}
+				if (AtEntry == Joint && All[Index].EntryAt + Foul > 0.f && All[Index].EntryAt - Foul < Train.Length)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		// One planning cycle: docked trains by departure, then moving trains in leg order.
+		void PlanCycle()
+		{
+			TArray<int32> Docked;
+			TArray<int32> Moving;
+			for (int32 Index = 0; Index < Trains.Num(); ++Index)
+			{
+				const FTrain& Train = Trains[Index];
+				if (Train.Goal == INDEX_NONE)
+				{
+					Docked.Add(Index);
+				}
+				else if (Train.Phase == EPhase::Docked)
+				{
+					Docked.Add(Index);
+				}
+				else
+				{
+					Moving.Add(Index);
+				}
+			}
+			Docked.Sort([this](int32 A, int32 B) { return Trains[A].DwellEnd < Trains[B].DwellEnd; });
+			Moving.Sort([this](int32 A, int32 B) { return Trains[A].LegStart != Trains[B].LegStart ? Trains[A].LegStart < Trains[B].LegStart : A < B; });
+			// A train with another ahead of it on its route goes after that one.
+			{
+				TArray<int32> Ranked;
+				TArray<int32> Left = Moving;
+				while (Left.Num() > 0)
+				{
+					int32 Pick = INDEX_NONE;
+					for (int32 I = 0; I < Left.Num() && Pick == INDEX_NONE; ++I)
+					{
+						bool bAhead = false;
+						for (int32 J = 0; J < Left.Num() && !bAhead; ++J)
+						{
+							bAhead = I != J && FrontIndexOn(Trains[Left[I]], Trains[Left[J]]) != INDEX_NONE;
+						}
+						Pick = bAhead ? INDEX_NONE : I;
+					}
+					Pick = Pick == INDEX_NONE ? 0 : Pick;
+					Ranked.Add(Left[Pick]);
+					Left.RemoveAt(Pick);
+				}
+				Moving = Ranked;
+			}
+			TArray<int32> SlotTrain = Docked;
+			SlotTrain.Append(Moving);
+			TArray<int32> SlotOf;
+			SlotOf.Init(INDEX_NONE, Trains.Num());
+			for (int32 Slot = 0; Slot < SlotTrain.Num(); ++Slot)
+			{
+				SlotOf[SlotTrain[Slot]] = Slot;
+			}
+			TSharedRef<FATSippCycle, ESPMode::ThreadSafe> Cycle = MakeShared<FATSippCycle, ESPMode::ThreadSafe>();
+			Cycle->Graph = Net.Graph;
+			Cycle->Now = Now;
+			Cycle->Headway = 2.0;
+			Cycle->MaxStates = 200000;
+			Cycle->Trains.SetNum(SlotTrain.Num());
+			for (int32 Slot = 0; Slot < SlotTrain.Num(); ++Slot)
+			{
+				const int32 Index = SlotTrain[Slot];
+				const FTrain& Train = Trains[Index];
+				FATSippTrain& Out = Cycle->Trains[Slot];
+				if (Train.Goal == INDEX_NONE)
+				{
+					// Docked with no next stop yet: it stands where it is until it has one.
+					Out.Turn = EATSippTurn::Standing;
+					Out.Kind = EATSippKind::Predicted;
+					Out.StandUntil = ATSippNever;
+					for (const FSpan& Span : Spans(Train))
+					{
+						Out.Standing.AddUnique(Span.Track);
+					}
+					for (int32 Joint = 0; Joint < Net.Graph->JointFoul.Num(); ++Joint)
+					{
+						if (CoversJoint(Train, Joint))
+						{
+							Out.Standing.AddUnique(Net.Graph->JointResource(Joint));
+						}
+					}
+					continue;
+				}
+				Out.Turn = EATSippTurn::Plan;
+				Out.Route.Reset();
+				for (int32 At = Train.RouteAt; At < Train.Route.Num(); ++At)
+				{
+					Out.Route.Add(Train.Route[At]);
+				}
+				Out.FirstEnd = Train.Body.FrontToEnd;
+				Out.bGoal = true;
+				Out.Length = Train.Length;
+				Out.Cruise = Train.Cruise;
+				Out.Accel = Train.Accel;
+				Out.Brake = Train.Brake;
+				Out.Speed = Train.Speed;
+				Out.bStanding = Train.Speed < StandingSpeed;
+				Out.bFrontOnJunction = Out.bStanding && OnJunction(Train);
+				Out.Horizon = MAX_flt;
+				Out.GoalDwell = Dwell;
+				FillBody(Train, Out);
+				for (const int32 Other : Train.WaitsFor)
+				{
+					if (SlotOf.IsValidIndex(Other) && SlotOf[Other] != INDEX_NONE && Other != Index)
+					{
+						Out.WaitsFor.AddUnique(SlotOf[Other]);
+					}
+				}
+				for (const int32 Other : Train.MovedAheadOf)
+				{
+					if (SlotOf[Other] != INDEX_NONE)
+					{
+						Out.MovedAheadOf.Add(SlotOf[Other]);
+					}
+				}
+				for (int32 Other = 0; Other < Trains.Num(); ++Other)
+				{
+					if (Other == Index || FrontIndexOn(Train, Trains[Other]) == INDEX_NONE)
+					{
+						continue;
+					}
+					Out.First.Add(SlotOf[Other]);
+					if (Trains[Other].Speed < StandingSpeed)
+					{
+						const float Gap = GapAhead(Train, Trains[Other]);
+						const float AtStop = Gap - StopDistance;
+						if (Gap >= 0.f && AtStop > 0.f && (Out.BehindAt < 0.f || AtStop < Out.BehindAt))
+						{
+							Out.BehindAt = AtStop;
+						}
+					}
+				}
+				if (Train.Phase == EPhase::Docked)
+				{
+					Out.Kind = EATSippKind::Predicted;
+					Out.bRanked = false;
+					Out.MinDepart = FMath::Max(Train.DwellEnd, Now + 1.0);
+				}
+				else
+				{
+					Out.Kind = EATSippKind::Moving;
+					Out.bRanked = true;
+					Out.Rank = Slot - Docked.Num();
+					Out.MinDepart = Now;
+					Out.bSearch = true;
+					Out.Commit = 1;
+					Out.MinGainSeconds = 10.f;
+					Out.MinGainPercent = 5.f;
+				}
+			}
+			Cycle->Table.Init(Net.Graph->NumResources(), SlotTrain.Num());
+			for (const FKept& Each : Kept)
+			{
+				if (SlotOf.IsValidIndex(Each.Train) && SlotOf[Each.Train] != INDEX_NONE)
+				{
+					FATSippBooking Copy = Each.Booking;
+					Copy.Owner = SlotOf[Each.Train];
+					const FATSippTrain& Booker = Cycle->Trains[Copy.Owner];
+					if (Booker.Turn == EATSippTurn::Plan && Booker.Kind == EATSippKind::Moving)
+					{
+						Copy.bLocked = Copy.bLocked || Booker.Locked.Contains(Each.Resource);
+					}
+					Cycle->Table.Add(Each.Resource, Copy);
+				}
+			}
+			const double Begin = FPlatformTime::Seconds();
+			ATSipp::Run(*Cycle);
+			PlanMs += (FPlatformTime::Seconds() - Begin) * 1000.0;
+			++Cycles;
+			Kept.Reset();
+			for (int32 Resource = 0; Resource < Cycle->Table.ByResource.Num(); ++Resource)
+			{
+				for (const FATSippBooking& Booking : Cycle->Table.ByResource[Resource])
+				{
+					if (SlotTrain.IsValidIndex(Booking.Owner))
+					{
+						Kept.Add({SlotTrain[Booking.Owner], Resource, Booking});
+					}
+				}
+			}
+			for (const TPair<int32, int32>& Move : Cycle->Reordered)
+			{
+				FTrain& Moved = Trains[SlotTrain[Move.Key]];
+				const FTrain& Passed = Trains[SlotTrain[Move.Value]];
+				Moved.LegStart = FMath::Min(Moved.LegStart, Passed.LegStart - 0.001);
+				Moved.MovedAheadOf.Add(SlotTrain[Move.Value]);
+				Log(FString::Printf(TEXT("%s planned before %s"), *Moved.Name, *Passed.Name));
+			}
+			for (int32 Slot = 0; Slot < SlotTrain.Num(); ++Slot)
+			{
+				FTrain& Train = Trains[SlotTrain[Slot]];
+				if (Cycle->Trains[Slot].Turn != EATSippTurn::Plan || !Cycle->Results.IsValidIndex(Slot))
+				{
+					continue;
+				}
+				const FATSippResult& Result = Cycle->Results[Slot];
+				Train.WaitsFor.Reset();
+				for (const int32 Other : {Result.WaitFor, Result.BlockedBy})
+				{
+					if (SlotTrain.IsValidIndex(Other))
+					{
+						Train.WaitsFor.AddUnique(SlotTrain[Other]);
+					}
+				}
+				if (Train.Phase != EPhase::Moving || !Result.bPlanned)
+				{
+					continue;
+				}
+				if (Result.bFailed && !Train.Plan.bFailed)
+				{
+					++Train.PlanFailures;
+					Log(FString::Printf(TEXT("%s: plan failed, stands at step %d (kind %d), blocked by %s"), *Train.Name, Result.StandStep, Result.StandKind,
+						SlotTrain.IsValidIndex(Result.BlockedBy) ? *Trains[SlotTrain[Result.BlockedBy]].Name : TEXT("?")));
+				}
+				Train.Plan = Result;
+				Train.PlanAt = Now;
+				Train.PlanOdometer = Train.Odometer;
+				if (Result.bRerouted && Result.Route.Num() > 0)
+				{
+					Train.Route.SetNum(Train.RouteAt);
+					Train.Route.Append(Result.Route);
+					Log(FString::Printf(TEXT("%s rerouted"), *Train.Name));
+				}
+				Train.PlanRoute = Result.Route.Num() > 0 ? Result.Route : Cycle->Trains[Slot].Route;
+			}
+		}
+
+		// How far the front may be along its route at time T by its plan [cm from the front at the plan's time].
+		float PlanTarget(const FTrain& Train, double T) const
+		{
+			const FATSippResult& Plan = Train.Plan;
+			if (Train.PlanAt < 0.0)
+			{
+				return 0.f;
+			}
+			TArray<TPair<float, double>> Points;
+			Points.Add({0.f, Train.PlanAt});
+			for (const FATSippPass& Pass : Plan.Passes)
+			{
+				if (Pass.EnterAt > 0.f && Pass.Step != INDEX_NONE)
+				{
+					Points.Add({Pass.EnterAt, Pass.Enter});
+				}
+			}
+			Points.Sort([](const TPair<float, double>& A, const TPair<float, double>& B) { return A.Key < B.Key; });
+			// Up to the start of the first resource it isn't due to enter yet.
+			for (const TPair<float, double>& Point : Points)
+			{
+				if (Point.Value > T)
+				{
+					return FMath::Max(Point.Key - 1.f, 0.f);
+				}
+			}
+			return MAX_flt;
+		}
+
+		void Step()
+		{
+			for (int32 Index = 0; Index < Trains.Num(); ++Index)
+			{
+				FTrain& Train = Trains[Index];
+				if (Train.Phase == EPhase::Docked)
+				{
+					Train.Speed = 0.f;
+					Train.LastProgress = Now;
+					if (Train.Goal == INDEX_NONE && Now >= Train.DwellEnd)
+					{
+						const int32 Next = Dispatch(*this, Index);
+						if (Next != INDEX_NONE && StartLeg(Index, Next))
+						{
+							Log(FString::Printf(TEXT("%s at %s: next %s"), *Train.Name, *Stations[Train.At].Name, *Stations[Next].Name));
+						}
+					}
+					if (Train.Goal != INDEX_NONE && Now >= Train.DwellEnd)
+					{
+						Train.Phase = EPhase::Moving;
+						Train.LegStart = Now;
+						Train.PlanAt = -1.0;
+						Train.MovedAheadOf.Reset();
+						Train.LongestWait = FMath::Max(Train.LongestWait, Now - Train.DwellEnd);
+					}
+					continue;
+				}
+				// Moving: as far as its plan has it by now, its waits and failed stands, the bodies and fouled switches
+				// ahead, and its speed.
+				const float Done = static_cast<float>(Train.Odometer - Train.PlanOdometer);
+				float Limit = Train.PlanAt >= 0.0 ? PlanTarget(Train, Now + StepSeconds) - Done : 0.f;
+				if (Train.PlanAt >= 0.0 && Train.Plan.WaitStep != INDEX_NONE && Train.Plan.WaitUntil > Now)
+				{
+					const float WaitAt = Train.Plan.WaitStep < 0 ? 0.f : EndOfStepAtPlan(Train, Train.Plan.WaitStep) - Train.Plan.WaitShort;
+					Limit = FMath::Min(Limit, WaitAt - Done);
+				}
+				if (Train.PlanAt >= 0.0 && Train.Plan.bFailed)
+				{
+					const int32 PlanStart = Train.Route.Num() - Train.PlanRoute.Num();
+					const float Margin = Train.Route.IsValidIndex(PlanStart + Train.Plan.StandStep) ? Net.Graph->StopMarginOf[Train.Route[PlanStart + Train.Plan.StandStep]] : StopDistance;
+					const float StandAt = Train.Plan.StandStep < 0 ? 0.f : EndOfStepAtPlan(Train, Train.Plan.StandStep) - Margin;
+					Limit = FMath::Min(Limit, StandAt - Done);
+				}
+				Limit = FMath::Min(Limit, GoalDistance(Train));
+				for (int32 Other = 0; Other < Trains.Num(); ++Other)
+				{
+					if (Other != Index)
+					{
+						const float Gap = GapAhead(Train, Trains[Other]);
+						if (Gap >= 0.f)
+						{
+							Limit = FMath::Min(Limit, Gap - StopDistance);
+						}
+					}
+				}
+				const float Fouled = FouledJointAhead(Index, FMath::Max(Limit, 0.f) + 1.f);
+				if (Fouled >= 0.f)
+				{
+					Limit = FMath::Min(Limit, Fouled - 100.f);
+				}
+				const float Max = FMath::Min(Train.Speed + Train.Accel * StepSeconds, Train.Cruise) * StepSeconds;
+				const float Move = FMath::Clamp(Limit, 0.f, Max);
+				Train.Speed = Move / StepSeconds;
+				if (Move > 1.f)
+				{
+					Train.LastProgress = Now;
+				}
+				Advance(Train, Move);
+				if (GoalDistance(Train) <= 50.f)
+				{
+					Arrive(Index);
+				}
+			}
+			CheckCollisions();
+			for (FTrain& Train : Trains)
+			{
+				if (Train.Phase == EPhase::Moving && Now - Train.LastProgress > StallSeconds)
+				{
+					++Stalls;
+					Log(FString::Printf(TEXT("STALL %s: no progress for %.0f s at %s (plan %s, wait for %s)"), *Train.Name, Now - Train.LastProgress,
+						*Net.Names[Net.TrackOf(Train.Body.Exits.Last())], Train.Plan.bFailed ? TEXT("failed") : TEXT("ok"),
+						Train.WaitsFor.Num() > 0 ? *Trains[Train.WaitsFor[0]].Name : TEXT("-")));
+					Train.LastProgress = Now;
+				}
+			}
+		}
+
+		float EndOfStepAtPlan(const FTrain& Train, int32 Steps) const
+		{
+			// Route steps of the plan count from the front track at the plan's time.
+			float Distance = 0.f;
+			if (Train.PlanRoute.Num() == 0)
+			{
+				return 0.f;
+			}
+			const int32 PlanStart = Train.Route.Num() - Train.PlanRoute.Num();
+			Distance = PlanFirstEnd(Train);
+			for (int32 Index = PlanStart + 1; Index <= PlanStart + Steps && Index < Train.Route.Num(); ++Index)
+			{
+				Distance += Net.Len(Net.TrackOf(Train.Route[Index]));
+			}
+			return Distance;
+		}
+
+		float PlanFirstEnd(const FTrain& Train) const
+		{
+			// The front track's end at the plan's time, from the odometer: where the front is now plus what it moved since,
+			// less the tracks passed since.
+			const int32 PlanStart = Train.Route.Num() - Train.PlanRoute.Num();
+			float Distance = Train.Body.FrontToEnd + static_cast<float>(Train.Odometer - Train.PlanOdometer);
+			for (int32 Index = PlanStart + 1; Index <= Train.RouteAt; ++Index)
+			{
+				Distance -= Net.Len(Net.TrackOf(Train.Route[Index]));
+			}
+			return Distance;
+		}
+
+		void Advance(FTrain& Train, float Distance)
+		{
+			Train.Odometer += Distance;
+			Train.Body.FrontToEnd -= Distance;
+			while (Train.Body.FrontToEnd < 0.f && Train.RouteAt + 1 < Train.Route.Num())
+			{
+				++Train.RouteAt;
+				Train.Body.Exits.Add(Train.Route[Train.RouteAt]);
+				Train.Body.FrontToEnd += Net.Len(Net.TrackOf(Train.Route[Train.RouteAt]));
+			}
+			Train.Body.FrontToEnd = FMath::Max(Train.Body.FrontToEnd, 0.f);
+			TrimRear(Train);
+		}
+
+		void Arrive(int32 Index)
+		{
+			FTrain& Train = Trains[Index];
+			++Train.Legs;
+			Train.LongestLeg = FMath::Max(Train.LongestLeg, Now - Train.LegStart);
+			Log(FString::Printf(TEXT("%s docked at %s after %.0f s"), *Train.Name, *Stations[Train.Goal].Name, Now - Train.LegStart));
+			Train.At = Train.Goal;
+			Train.Goal = INDEX_NONE;
+			Train.Phase = EPhase::Docked;
+			Train.Speed = 0.f;
+			Train.DockedAt = Now;
+			Train.DwellEnd = Now + Dwell;
+			Train.PlanAt = -1.0;
+			Train.Plan = FATSippResult();
+		}
+
+		void CheckCollisions()
+		{
+			for (int32 A = 0; A < Trains.Num(); ++A)
+			{
+				for (int32 B = A + 1; B < Trains.Num(); ++B)
+				{
+					const TArray<FSpan> SA = Spans(Trains[A]);
+					const TArray<FSpan> SB = Spans(Trains[B]);
+					for (const FSpan& X : SA)
+					{
+						for (const FSpan& Y : SB)
+						{
+							if (X.Track != Y.Track)
+							{
+								continue;
+							}
+							float A0, A1, B0, B1;
+							Covered(X, Trains[A].Length, Net.Len(X.Track), A0, A1);
+							Covered(Y, Trains[B].Length, Net.Len(Y.Track), B0, B1);
+							if (A0 < B1 - 1.f && B0 < A1 - 1.f)
+							{
+								++Collisions;
+								Log(FString::Printf(TEXT("COLLISION %s and %s on %s"), *Trains[A].Name, *Trains[B].Name, *Net.Names[X.Track]));
+								return;
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// Places a train docked at a station, its front at the stop, its body along the station's tracks.
+		void PlaceAt(int32 Index, int32 StationIndex, double DwellLeft)
+		{
+			FTrain& Train = Trains[Index];
+			const FStation& Station = Stations[StationIndex];
+			Train.Body.Exits.Reset();
+			// Walk back from the stop through the station's tracks and beyond as needed.
+			int32 Exit = Station.StopNode;
+			float Walked = 0.f;
+			TArray<int32> Backwards;
+			while (true)
+			{
+				Backwards.Add(Exit);
+				Walked += Net.Len(Net.TrackOf(Exit));
+				if (Walked >= Train.Length + StopShort)
+				{
+					break;
+				}
+				// The track behind: the one attached at this track's entry, left through that attached connection.
+				const TArray<int32>& Behind = Net.Graph->Attached[Net.Opposite(Exit)];
+				if (Behind.Num() == 0)
+				{
+					break;
+				}
+				Exit = Behind[0];
+			}
+			for (int32 I = Backwards.Num() - 1; I >= 0; --I)
+			{
+				Train.Body.Exits.Add(Backwards[I]);
+			}
+			Train.Body.FrontToEnd = StopShort;
+			TrimRear(Train);
+			Train.Phase = EPhase::Docked;
+			Train.At = StationIndex;
+			Train.Goal = INDEX_NONE;
+			Train.DwellEnd = Now + DwellLeft;
+			Train.DockedAt = Now;
+		}
+
+		void Run(double Seconds, double TimelineEvery = 10.0)
+		{
+			const double End = Now + Seconds;
+			double NextCycle = Now;
+			double NextLine = Now;
+			while (Now < End)
+			{
+				if (Now >= NextCycle)
+				{
+					PlanCycle();
+					NextCycle = Now + CycleSeconds;
+				}
+				Step();
+				if (Now >= NextLine)
+				{
+					FString Line = FString::Printf(TEXT("%7.1f"), Now);
+					for (const FTrain& Train : Trains)
+					{
+						Line += FString::Printf(TEXT(" | %s %s %s%s"), *Train.Name, Train.Phase == EPhase::Docked ? TEXT("D") : (Train.Speed > 1.f ? TEXT("M") : TEXT("W")),
+							*Net.Names[Net.TrackOf(Train.Body.Exits.Last())], Train.Goal != INDEX_NONE ? *FString::Printf(TEXT(">%s"), *Stations[Train.Goal].Name) : TEXT(""));
+					}
+					Timeline += Line + TEXT("\n");
+					NextLine = Now + TimelineEvery;
+				}
+				Now += StepSeconds;
+			}
+		}
+
+		FString Report(const FString& Title) const
+		{
+			FString Out = FString::Printf(TEXT("%s\nsimulated %.0f s, %d cycles, planner %.1f ms per cycle; collisions %d, stalls %d\n"), *Title, Now, Cycles,
+				Cycles > 0 ? PlanMs / Cycles : 0.0, Collisions, Stalls);
+			for (const FTrain& Train : Trains)
+			{
+				Out += FString::Printf(TEXT("  %s: %d legs, longest leg %.0f s, longest wait to leave %.0f s, %d failed plans\n"), *Train.Name, Train.Legs, Train.LongestLeg,
+					Train.LongestWait, Train.PlanFailures);
+			}
+			return Out;
+		}
+
+		void Save(const FString& Name) const
+		{
+			const FString Dir = FPaths::ProjectSavedDir() / TEXT("Logs/ATSim");
+			FString Text = Report(Name) + TEXT("\nEvents:\n") + FString::Join(Events, TEXT("\n")) + TEXT("\n\nTimeline:\n") + Timeline;
+			FFileHelper::SaveStringToFile(Text, *(Dir / Name + TEXT(".txt")));
+		}
+	};
+
+	// Dispatchers.
+
+	// Each train's timetable, in order, round and round.
+	inline int32 TimeTableNext(const FWorld& World, int32 Index)
+	{
+		const FTrain& Train = World.Trains[Index];
+		if (Train.TimeTable.Num() == 0)
+		{
+			return INDEX_NONE;
+		}
+		const int32 Pos = Train.TimeTable.IndexOfByKey(Train.At);
+		return Train.TimeTable[(Pos + 1) % Train.TimeTable.Num()];
+	}
+
+	// Terminus groups: a train goes to a station of the next group that no train stands at or heads for; with none free
+	// it waits where it is. The groups take turns (the earliest docked asks first).
+	struct FFreeSlot
+	{
+		TArray<TArray<int32>> Groups;
+
+		int32 operator()(const FWorld& World, int32 Index) const
+		{
+			const FTrain& Train = World.Trains[Index];
+			int32 Group = INDEX_NONE;
+			for (int32 G = 0; G < Groups.Num(); ++G)
+			{
+				Group = Groups[G].Contains(Train.At) ? G : Group;
+			}
+			if (Group == INDEX_NONE)
+			{
+				return INDEX_NONE;
+			}
+			// A train of the same group ready to leave that has waited longer gets its turn first.
+			for (int32 Other = 0; Other < World.Trains.Num(); ++Other)
+			{
+				const FTrain& O = World.Trains[Other];
+				if (Other != Index && O.Phase == EPhase::Docked && O.Goal == INDEX_NONE && World.Now >= O.DwellEnd && O.DockedAt < Train.DockedAt
+					&& Groups[Group].Contains(O.At))
+				{
+					return INDEX_NONE;
+				}
+			}
+			for (int32 Step = 1; Step < Groups.Num() + 1; ++Step)
+			{
+				const TArray<int32>& Target = Groups[(Group + Step) % Groups.Num()];
+				for (const int32 Station : Target)
+				{
+					bool bTaken = false;
+					for (const FTrain& Other : World.Trains)
+					{
+						const bool bThere = Other.At == Station && Other.Phase == EPhase::Docked;
+						bTaken = bTaken || (&Other != &Train && (bThere || Other.Goal == Station));
+					}
+					if (!bTaken)
+					{
+						return Station;
+					}
+				}
+				if (Groups.Num() == 2)
+				{
+					break;
+				}
+			}
+			return INDEX_NONE;
+		}
+	};
+
+	// Layouts.
+
+	// Dead-end stations of Cars+2 16 m pieces (locomotive at each end), stop at the dead end; returns the station.
+	inline int32 AddDeadEnd(FWorld& World, const FString& Name, int32 From, int32 Pieces)
+	{
+		const TArray<int32> Tracks = World.Net.Line(From, Pieces, 16.f, Name, true);
+		return World.AddStation(Name, Tracks, FNet::End(Tracks.Last()));
+	}
+
+	// The water line as built on the IB server (2026-12-08 save): In 1 and In 2 side by side, 21 m approaches to a
+	// switch, one 100 m track, a switch, 20 m approaches to Out 1 and Out 2; every station 6 pieces (96 m), dead ends.
+	inline void WaterLine(FWorld& World, float SingleMetres = 100.f)
+	{
+		FNet& Net = World.Net;
+		const int32 Single = Net.AddTrack(SingleMetres, TEXT("single"));
+		const int32 ApIn1 = Net.AddTrack(21.f, TEXT("apIn1"));
+		const int32 ApIn2 = Net.AddTrack(21.f, TEXT("apIn2"));
+		const int32 ApOut1 = Net.AddTrack(20.f, TEXT("apOut1"));
+		const int32 ApOut2 = Net.AddTrack(20.f, TEXT("apOut2"));
+		Net.Join(FNet::Start(Single), FNet::Start(ApIn1));
+		Net.Join(FNet::Start(Single), FNet::Start(ApIn2));
+		Net.Join(FNet::End(Single), FNet::Start(ApOut1));
+		Net.Join(FNet::End(Single), FNet::Start(ApOut2));
+		AddDeadEnd(World, TEXT("In1"), FNet::End(ApIn1), 6);
+		AddDeadEnd(World, TEXT("In2"), FNet::End(ApIn2), 6);
+		AddDeadEnd(World, TEXT("Out1"), FNet::End(ApOut1), 6);
+		AddDeadEnd(World, TEXT("Out2"), FNet::End(ApOut2), 6);
+		Net.Finalize(10.f);
+	}
+
+	// A ladder of Count dead-end stations off one end of a line: each rung a switch on the ladder track.
+	inline TArray<int32> Ladder(FWorld& World, const FString& Prefix, int32 From, int32 Count, int32 Pieces)
+	{
+		FNet& Net = World.Net;
+		TArray<int32> Stations;
+		int32 At = From;
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			const bool bLast = Index == Count - 1;
+			const int32 Spur = Net.AddTrack(30.f, FString::Printf(TEXT("%sspur%d"), *Prefix, Index));
+			Net.Join(At, FNet::Start(Spur));
+			Stations.Add(AddDeadEnd(World, FString::Printf(TEXT("%s%d"), *Prefix, Index + 1), FNet::End(Spur), Pieces));
+			if (!bLast)
+			{
+				const int32 Rung = Net.AddTrack(25.f, FString::Printf(TEXT("%sladder%d"), *Prefix, Index));
+				Net.Join(At, FNet::Start(Rung));
+				At = FNet::End(Rung);
+			}
+		}
+		return Stations;
+	}
+
+	inline FTrain MakeTrain(const FString& Name, int32 Pieces = 6, bool bPushPull = true)
+	{
+		FTrain Train;
+		Train.Name = Name;
+		Train.Length = Pieces * 1600.f - 150.f;
+		Train.bPushPull = bPushPull;
+		return Train;
+	}
+
+	// Runs a world and reports it; bMustFlow: every train must have done at least MinLegs legs, with no collision or stall.
+	inline bool Finish(FAutomationTestBase& Test, FWorld& World, const FString& Name, double Seconds, int32 MinLegs, bool bMustFlow = true)
+	{
+		World.Run(Seconds);
+		World.Save(Name);
+		const FString Text = World.Report(Name);
+		Test.AddInfo(Text);
+		if (!bMustFlow)
+		{
+			return true;
+		}
+		Test.TestEqual(TEXT("no collisions"), World.Collisions, 0);
+		Test.TestEqual(TEXT("no stalls"), World.Stalls, 0);
+		for (const FTrain& Train : World.Trains)
+		{
+			Test.TestTrue(FString::Printf(TEXT("%s did at least %d legs (%d)"), *Train.Name, MinLegs, Train.Legs), Train.Legs >= MinLegs);
+		}
+		return true;
+	}
+}
+
+using namespace ATSim;
+
+// One push-pull train back and forth on the water line.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimWaterOne, "AutoTrains.Sim.Water.OneTrain", SimTestFlags)
+bool FATSimWaterOne::RunTest(const FString& Parameters)
+{
+	FWorld World;
+	WaterLine(World);
+	World.Trains.Add(MakeTrain(TEXT("A")));
+	World.Trains[0].TimeTable = {2, 0};
+	World.PlaceAt(0, 2, 0.0);
+	World.Dispatch = &TimeTableNext;
+	return Finish(*this, World, TEXT("Water.OneTrain"), 3600.0, 20);
+}
+
+// Two trains, each with its own pair (Out 1 - In 1, Out 2 - In 2): they cross on the single track by waiting in their
+// platforms.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimWaterPairs, "AutoTrains.Sim.Water.TwoTrainsOwnPairs", SimTestFlags)
+bool FATSimWaterPairs::RunTest(const FString& Parameters)
+{
+	FWorld World;
+	WaterLine(World);
+	World.Trains.Add(MakeTrain(TEXT("A")));
+	World.Trains.Add(MakeTrain(TEXT("B")));
+	World.Trains[0].TimeTable = {2, 0};
+	World.Trains[1].TimeTable = {1, 3};
+	World.PlaceAt(0, 2, 0.0);
+	World.PlaceAt(1, 1, 0.0);
+	World.Dispatch = &TimeTableNext;
+	return Finish(*this, World, TEXT("Water.TwoTrainsOwnPairs"), 3600.0, 15);
+}
+
+// Two trains round all four stations, half a round apart.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimWaterAllFour, "AutoTrains.Sim.Water.TwoTrainsAllFour", SimTestFlags)
+bool FATSimWaterAllFour::RunTest(const FString& Parameters)
+{
+	FWorld World;
+	WaterLine(World);
+	World.Trains.Add(MakeTrain(TEXT("A")));
+	World.Trains.Add(MakeTrain(TEXT("B")));
+	World.Trains[0].TimeTable = {2, 0, 3, 1};
+	World.Trains[1].TimeTable = {2, 0, 3, 1};
+	World.PlaceAt(0, 2, 0.0);
+	World.PlaceAt(1, 3, 15.0);
+	World.Dispatch = &TimeTableNext;
+	return Finish(*this, World, TEXT("Water.TwoTrainsAllFour"), 3600.0, 15);
+}
+
+// Three trains on four stations, all with the same round (Out 1, In 1, Out 2, In 2): the free station walks round the
+// ring, one train moving into it at a time (the "harmonic drive").
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimWaterRing, "AutoTrains.Sim.Water.ThreeTrainsRing", SimTestFlags)
+bool FATSimWaterRing::RunTest(const FString& Parameters)
+{
+	FWorld World;
+	WaterLine(World);
+	for (const TCHAR* Name : {TEXT("A"), TEXT("B"), TEXT("C")})
+	{
+		World.Trains.Add(MakeTrain(Name));
+		World.Trains.Last().TimeTable = {2, 0, 3, 1};
+	}
+	World.PlaceAt(0, 2, 0.0);
+	World.PlaceAt(1, 0, 10.0);
+	World.PlaceAt(2, 3, 20.0);
+	World.Dispatch = &TimeTableNext;
+	return Finish(*this, World, TEXT("Water.ThreeTrainsRing"), 3600.0, 8);
+}
+
+// Three trains on four stations, each sent to whichever station of the other end is free.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimWaterFree, "AutoTrains.Sim.Water.ThreeTrainsFreeSlot", SimTestFlags)
+bool FATSimWaterFree::RunTest(const FString& Parameters)
+{
+	FWorld World;
+	WaterLine(World);
+	for (const TCHAR* Name : {TEXT("A"), TEXT("B"), TEXT("C")})
+	{
+		World.Trains.Add(MakeTrain(Name));
+	}
+	World.PlaceAt(0, 2, 0.0);
+	World.PlaceAt(1, 0, 10.0);
+	World.PlaceAt(2, 3, 20.0);
+	FFreeSlot Free;
+	Free.Groups = {{0, 1}, {2, 3}};
+	World.Dispatch = Free;
+	return Finish(*this, World, TEXT("Water.ThreeTrainsFreeSlot"), 3600.0, 8);
+}
+
+// Two ladders of five dead-end stations, 1 km of single track between; nine trains, free-slot dispatch.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimLadder, "AutoTrains.Sim.Ladder.NineTrains", SimTestFlags)
+bool FATSimLadder::RunTest(const FString& Parameters)
+{
+	FWorld World;
+	FNet& Net = World.Net;
+	const TArray<int32> Single = Net.Line(INDEX_NONE, 10, 100.f, TEXT("single"));
+	const TArray<int32> West = Ladder(World, TEXT("W"), FNet::Start(Single[0]), 5, 6);
+	const TArray<int32> East = Ladder(World, TEXT("E"), FNet::End(Single.Last()), 5, 6);
+	Net.Finalize(10.f);
+	for (int32 Index = 0; Index < 9; ++Index)
+	{
+		World.Trains.Add(MakeTrain(FString::Printf(TEXT("T%d"), Index)));
+		World.PlaceAt(Index, Index < 5 ? West[Index] : East[Index - 5], Index * 7.0);
+	}
+	FFreeSlot Free;
+	Free.Groups = {West, East};
+	World.Dispatch = Free;
+	return Finish(*this, World, TEXT("Ladder.NineTrains"), 7200.0, 4);
+}
+
+#endif

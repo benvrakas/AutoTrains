@@ -20,6 +20,9 @@ namespace ATSim
 	constexpr double StepSeconds = 0.5;
 	constexpr double CycleSeconds = 1.0;
 	constexpr double StallSeconds = 600.0;
+	// Real time a scenario may take, and the failed plans logged in full (bookings and trace) per scenario. [s]
+	constexpr double WallSeconds = 240.0;
+	constexpr int32 DetailedFailureLimit = 100;
 	// How far short of a station's end a train stops, and the gap kept behind another train's body. [cm]
 	constexpr float StopShort = 100.f;
 	constexpr float StopDistance = 1000.f;
@@ -235,6 +238,9 @@ namespace ATSim
 		int32 Stalls = 0;
 		int32 Cycles = 0;
 		double PlanMs = 0.0;
+		double LongestPlanMs = 0.0;
+		int32 DetailedFailures = 0;
+		bool bOutOfTime = false;
 		// The bookings left by the last cycle, by train.
 		struct FKept
 		{
@@ -761,7 +767,7 @@ namespace ATSim
 				Out.bFrontOnJunction = Out.bStanding && OnJunction(Train);
 				Out.Horizon = MAX_flt;
 				Out.GoalDwell = DwellMax > DwellMin ? 0.5 * (DwellMin + DwellMax) : Dwell;
-				Out.bTrace = true;
+				Out.bTrace = DetailedFailures < DetailedFailureLimit || (DebugTrains.Contains(Index) && Now >= DebugFrom && Now <= DebugTo);
 				FillBody(Train, Out);
 				for (const int32 Other : Train.WaitsFor)
 				{
@@ -839,7 +845,9 @@ namespace ATSim
 				Log(TEXT("bookings after the cycle:"));
 				LogBookings(*Cycle, SlotTrain);
 			}
-			PlanMs += (FPlatformTime::Seconds() - Begin) * 1000.0;
+			const double CycleMs = (FPlatformTime::Seconds() - Begin) * 1000.0;
+			PlanMs += CycleMs;
+			LongestPlanMs = FMath::Max(LongestPlanMs, CycleMs);
 			++Cycles;
 			Kept.Reset();
 			for (int32 Resource = 0; Resource < Cycle->Table.ByResource.Num(); ++Resource)
@@ -907,10 +915,13 @@ namespace ATSim
 					Log(FString::Printf(TEXT("    search: %d states, rejected motion %d tail %d stay %d climb %d junction %d, refused waits junction %d booked %d, out of room %d"),
 						Result.States, Result.RejectedMotion, Result.RejectedTail, Result.RejectedStay, Result.RejectedClimb, Result.RejectedJunction,
 						Result.SearchRefusedJunction, Result.SearchRefusedBooked, Result.bOutOfRoom ? 1 : 0));
-					LogBookings(*Cycle, SlotTrain);
-					for (const FString& Line : Result.Trace)
+					if (DetailedFailures++ < DetailedFailureLimit)
 					{
-						Log(TEXT("    trace ") + Line);
+						LogBookings(*Cycle, SlotTrain);
+						for (const FString& Line : Result.Trace)
+						{
+							Log(TEXT("    trace ") + Line);
+						}
 					}
 				}
 				const bool bDebug = DebugTrains.Contains(SlotTrain[Slot]) && Now >= DebugFrom && Now <= DebugTo;
@@ -1247,8 +1258,15 @@ namespace ATSim
 			}
 			double NextCycle = Now;
 			double NextLine = Now;
+			const double WallEnd = FPlatformTime::Seconds() + WallSeconds;
 			while (Now < End)
 			{
+				if (FPlatformTime::Seconds() > WallEnd)
+				{
+					bOutOfTime = true;
+					Log(FString::Printf(TEXT("out of real time after %.0f simulated seconds"), Now));
+					break;
+				}
 				if (Now >= NextCycle)
 				{
 					PlanCycle();
@@ -1272,8 +1290,8 @@ namespace ATSim
 
 		FString Report(const FString& Title) const
 		{
-			FString Out = FString::Printf(TEXT("%s\nsimulated %.0f s, %d cycles, planner %.1f ms per cycle; collisions %d, stalls %d\n"), *Title, Now, Cycles,
-				Cycles > 0 ? PlanMs / Cycles : 0.0, Collisions, Stalls);
+			FString Out = FString::Printf(TEXT("%s\nsimulated %.0f s%s, %d cycles, planner %.1f ms per cycle (longest %.0f ms); collisions %d, stalls %d\n"), *Title, Now,
+				bOutOfTime ? TEXT(" (OUT OF REAL TIME)") : TEXT(""), Cycles, Cycles > 0 ? PlanMs / Cycles : 0.0, LongestPlanMs, Collisions, Stalls);
 			for (const FTrain& Train : Trains)
 			{
 				Out += FString::Printf(TEXT("  %s: %d legs, longest leg %.0f s, longest wait to leave %.0f s, %d failed plans\n"), *Train.Name, Train.Legs, Train.LongestLeg,
@@ -1425,6 +1443,7 @@ namespace ATSim
 		{
 			return true;
 		}
+		Test.TestFalse(TEXT("finished in real time"), World.bOutOfTime);
 		Test.TestEqual(TEXT("no collisions"), World.Collisions, 0);
 		Test.TestEqual(TEXT("no stalls"), World.Stalls, 0);
 		for (const FTrain& Train : World.Trains)

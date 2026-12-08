@@ -217,8 +217,14 @@ namespace ATSim
 		TArray<FStation> Stations;
 		TArray<FTrain> Trains;
 		FDispatch Dispatch;
+		// Kept docked with no next stop while it returns true (as Smart Trains keeps a train at its consumer).
+		TFunction<bool(const FWorld&, int32)> Hold;
 		double Now = 0.0;
 		double Dwell = 30.0;
+		// Random stays between these when DwellMax > DwellMin. [s]
+		double DwellMin = 0.0;
+		double DwellMax = 0.0;
+		FRandomStream Rand{1234};
 		TArray<FString> Events;
 		FString Timeline;
 		int32 Collisions = 0;
@@ -694,7 +700,7 @@ namespace ATSim
 				Out.bStanding = Train.Speed < StandingSpeed;
 				Out.bFrontOnJunction = Out.bStanding && OnJunction(Train);
 				Out.Horizon = MAX_flt;
-				Out.GoalDwell = Dwell;
+				Out.GoalDwell = DwellMax > DwellMin ? 0.5 * (DwellMin + DwellMax) : Dwell;
 				Out.bTrace = true;
 				FillBody(Train, Out);
 				for (const int32 Other : Train.WaitsFor)
@@ -1061,7 +1067,7 @@ namespace ATSim
 			Train.Phase = EPhase::Docked;
 			Train.Speed = 0.f;
 			Train.DockedAt = Now;
-			Train.DwellEnd = Now + Dwell;
+			Train.DwellEnd = Now + (DwellMax > DwellMin ? Rand.FRandRange(DwellMin, DwellMax) : Dwell);
 			Train.PlanAt = -1.0;
 			Train.Plan = FATSippResult();
 			// Its next stop as soon as it docks, as Auto Trains reads it from the timetable (PredictDeparture).
@@ -1071,6 +1077,10 @@ namespace ATSim
 		void TryDispatch(int32 Index)
 		{
 			FTrain& Train = Trains[Index];
+			if (Hold && Hold(*this, Index))
+			{
+				return;
+			}
 			const int32 Next = Dispatch ? Dispatch(*this, Index) : INDEX_NONE;
 			if (Next != INDEX_NONE && StartLeg(Index, Next))
 			{
@@ -1245,7 +1255,7 @@ namespace ATSim
 					return INDEX_NONE;
 				}
 			}
-			for (int32 Step = 1; Step < Groups.Num() + 1; ++Step)
+			for (int32 Step = 1; Step < Groups.Num(); ++Step)
 			{
 				const TArray<int32>& Target = Groups[(Group + Step) % Groups.Num()];
 				for (const int32 Station : Target)
@@ -1260,10 +1270,6 @@ namespace ATSim
 					{
 						return Station;
 					}
-				}
-				if (Groups.Num() == 2)
-				{
-					break;
 				}
 			}
 			return INDEX_NONE;
@@ -1457,6 +1463,161 @@ bool FATSimLadder::RunTest(const FString& Parameters)
 	Free.Groups = {West, East};
 	World.Dispatch = Free;
 	return Finish(*this, World, TEXT("Ladder.NineTrains"), 7200.0, 4);
+}
+
+// The water ring with stays of 10 to 120 s, four hours.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimWaterRandom, "AutoTrains.Sim.Water.ThreeTrainsRingRandomStays", SimTestFlags)
+bool FATSimWaterRandom::RunTest(const FString& Parameters)
+{
+	FWorld World;
+	WaterLine(World);
+	World.DwellMin = 10.0;
+	World.DwellMax = 120.0;
+	for (const TCHAR* Name : {TEXT("A"), TEXT("B"), TEXT("C")})
+	{
+		World.Trains.Add(MakeTrain(Name));
+		World.Trains.Last().TimeTable = {2, 0, 3, 1};
+	}
+	World.PlaceAt(0, 2, 0.0);
+	World.PlaceAt(1, 0, 10.0);
+	World.PlaceAt(2, 3, 20.0);
+	World.Dispatch = &TimeTableNext;
+	return Finish(*this, World, TEXT("Water.ThreeTrainsRingRandomStays"), 14400.0, 40);
+}
+
+// Three trains, free-slot dispatch, and B kept at each In station for 400 s with no next stop (a Smart Trains consumer
+// wait): the others must never stand on its only way out.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimWaterHold, "AutoTrains.Sim.Water.ThreeTrainsOneHeld", SimTestFlags)
+bool FATSimWaterHold::RunTest(const FString& Parameters)
+{
+	FWorld World;
+	WaterLine(World);
+	for (const TCHAR* Name : {TEXT("A"), TEXT("B"), TEXT("C")})
+	{
+		World.Trains.Add(MakeTrain(Name));
+	}
+	World.PlaceAt(0, 2, 0.0);
+	World.PlaceAt(1, 0, 10.0);
+	World.PlaceAt(2, 3, 20.0);
+	FFreeSlot Free;
+	Free.Groups = {{0, 1}, {2, 3}};
+	World.Dispatch = Free;
+	World.Hold = [](const FWorld& W, int32 Index) { return Index == 1 && W.Trains[1].At <= 1 && W.Now - W.Trains[1].DockedAt < 400.0; };
+	return Finish(*this, World, TEXT("Water.ThreeTrainsOneHeld"), 7200.0, 8);
+}
+
+// One short train (4 pieces) and two long ones on the water line, free-slot dispatch.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimWaterMixed, "AutoTrains.Sim.Water.MixedLengths", SimTestFlags)
+bool FATSimWaterMixed::RunTest(const FString& Parameters)
+{
+	FWorld World;
+	WaterLine(World);
+	World.Trains.Add(MakeTrain(TEXT("Short"), 4));
+	World.Trains.Add(MakeTrain(TEXT("LongA")));
+	World.Trains.Add(MakeTrain(TEXT("LongB")));
+	World.PlaceAt(0, 2, 0.0);
+	World.PlaceAt(1, 0, 10.0);
+	World.PlaceAt(2, 3, 20.0);
+	FFreeSlot Free;
+	Free.Groups = {{0, 1}, {2, 3}};
+	World.Dispatch = Free;
+	return Finish(*this, World, TEXT("Water.MixedLengths"), 3600.0, 8);
+}
+
+// A 1.8 km single line with two passing loops (two 200 m tracks each) and three dead-end stations at each end; five
+// trains, free-slot dispatch: they cross at the loops.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimLoops, "AutoTrains.Sim.PassingLoops.FiveTrains", SimTestFlags)
+bool FATSimLoops::RunTest(const FString& Parameters)
+{
+	FWorld World;
+	FNet& Net = World.Net;
+	const TArray<int32> Seg1 = Net.Line(INDEX_NONE, 6, 100.f, TEXT("seg1"));
+	const int32 LoopA1 = Net.AddTrack(200.f, TEXT("loop1a"));
+	const int32 LoopB1 = Net.AddTrack(200.f, TEXT("loop1b"));
+	Net.Join(FNet::End(Seg1.Last()), FNet::Start(LoopA1));
+	Net.Join(FNet::End(Seg1.Last()), FNet::Start(LoopB1));
+	const TArray<int32> Seg2 = Net.Line(FNet::End(LoopA1), 6, 100.f, TEXT("seg2"));
+	Net.Join(FNet::End(LoopB1), FNet::Start(Seg2[0]));
+	const int32 LoopA2 = Net.AddTrack(200.f, TEXT("loop2a"));
+	const int32 LoopB2 = Net.AddTrack(200.f, TEXT("loop2b"));
+	Net.Join(FNet::End(Seg2.Last()), FNet::Start(LoopA2));
+	Net.Join(FNet::End(Seg2.Last()), FNet::Start(LoopB2));
+	const TArray<int32> Seg3 = Net.Line(FNet::End(LoopA2), 6, 100.f, TEXT("seg3"));
+	Net.Join(FNet::End(LoopB2), FNet::Start(Seg3[0]));
+	const TArray<int32> West = Ladder(World, TEXT("W"), FNet::Start(Seg1[0]), 3, 6);
+	const TArray<int32> East = Ladder(World, TEXT("E"), FNet::End(Seg3.Last()), 3, 6);
+	Net.Finalize(10.f);
+	for (int32 Index = 0; Index < 5; ++Index)
+	{
+		World.Trains.Add(MakeTrain(FString::Printf(TEXT("T%d"), Index)));
+		World.PlaceAt(Index, Index < 3 ? West[Index] : East[Index - 3], Index * 9.0);
+	}
+	FFreeSlot Free;
+	Free.Groups = {West, East};
+	World.Dispatch = Free;
+	return Finish(*this, World, TEXT("PassingLoops.FiveTrains"), 7200.0, 6);
+}
+
+// Three 800 m single-track branches meeting at a triangle of 150 m legs, each ending in a ladder of three dead-end
+// stations; eight trains go round the groups (free-slot dispatch, next group first).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimWye, "AutoTrains.Sim.Wye.EightTrains", SimTestFlags)
+bool FATSimWye::RunTest(const FString& Parameters)
+{
+	FWorld World;
+	FNet& Net = World.Net;
+	TArray<TArray<int32>> Branches;
+	for (const TCHAR* Name : {TEXT("a"), TEXT("b"), TEXT("c")})
+	{
+		Branches.Add(Net.Line(INDEX_NONE, 8, 100.f, Name));
+	}
+	const int32 AB = Net.AddTrack(150.f, TEXT("legAB"));
+	const int32 BC = Net.AddTrack(150.f, TEXT("legBC"));
+	const int32 CA = Net.AddTrack(150.f, TEXT("legCA"));
+	Net.Join(FNet::End(Branches[0].Last()), FNet::Start(AB));
+	Net.Join(FNet::End(Branches[0].Last()), FNet::End(CA));
+	Net.Join(FNet::End(Branches[1].Last()), FNet::End(AB));
+	Net.Join(FNet::End(Branches[1].Last()), FNet::Start(BC));
+	Net.Join(FNet::End(Branches[2].Last()), FNet::End(BC));
+	Net.Join(FNet::End(Branches[2].Last()), FNet::Start(CA));
+	TArray<TArray<int32>> Groups;
+	for (int32 Branch = 0; Branch < 3; ++Branch)
+	{
+		Groups.Add(Ladder(World, FString::Printf(TEXT("%c"), TEXT('A') + Branch), FNet::Start(Branches[Branch][0]), 3, 6));
+	}
+	Net.Finalize(10.f);
+	for (int32 Index = 0; Index < 8; ++Index)
+	{
+		World.Trains.Add(MakeTrain(FString::Printf(TEXT("T%d"), Index)));
+		World.PlaceAt(Index, Groups[Index % 3][Index / 3], Index * 6.0);
+	}
+	FFreeSlot Free;
+	Free.Groups = Groups;
+	World.Dispatch = Free;
+	return Finish(*this, World, TEXT("Wye.EightTrains"), 7200.0, 4);
+}
+
+// The nine-train ladder with stays of 10 to 120 s, four hours.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimLadderLong, "AutoTrains.Sim.Ladder.NineTrainsRandomStays", SimTestFlags)
+bool FATSimLadderLong::RunTest(const FString& Parameters)
+{
+	FWorld World;
+	FNet& Net = World.Net;
+	const TArray<int32> Single = Net.Line(INDEX_NONE, 10, 100.f, TEXT("single"));
+	const TArray<int32> West = Ladder(World, TEXT("W"), FNet::Start(Single[0]), 5, 6);
+	const TArray<int32> East = Ladder(World, TEXT("E"), FNet::End(Single.Last()), 5, 6);
+	Net.Finalize(10.f);
+	World.DwellMin = 10.0;
+	World.DwellMax = 120.0;
+	World.Rand.Initialize(99);
+	for (int32 Index = 0; Index < 9; ++Index)
+	{
+		World.Trains.Add(MakeTrain(FString::Printf(TEXT("T%d"), Index)));
+		World.PlaceAt(Index, Index < 5 ? West[Index] : East[Index - 5], Index * 7.0);
+	}
+	FFreeSlot Free;
+	Free.Groups = {West, East};
+	World.Dispatch = Free;
+	return Finish(*this, World, TEXT("Ladder.NineTrainsRandomStays"), 14400.0, 8);
 }
 
 #endif

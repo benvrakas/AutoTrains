@@ -1220,8 +1220,21 @@ order found:
 With these the water line runs with one, two (own pairs or all four stations) and three trains (a shared round, so the
 free station walks round; or free-slot dispatch; with random stays for 4 h, a train held 400 s at its stop, or mixed
 lengths): no stalls; three trains take even turns (128 legs each in 4 h). The 9-train ladder (5+5 dead ends, 1 km
-single track) runs too. Open: passing loops and a wye still deadlock in the simulation: two trains cross plans at a loop,
-the order between them flips from cycle to cycle, and one ends up past the loop.
+single track) runs too.
+
+- **Braking reach against a train planned first.** A train that can't stop short of a track at service braking counts
+  it as its own and ignores other trains' moves there (1.10.0), yet the planner lets it stop there by braking harder.
+  At a passing loop the eastbound train planned "stop in the loop" (braking harder), the westbound one planned round
+  that and set off; a second later the westbound train was rolling (no longer standing), so the eastbound one ignored
+  it again by reach and carried on onto the single track: head-on. Bookings of a train planned before this one in the
+  cycle are no longer ignored by reach (`PlansBefore`). With it the passing-loop layout runs (5 trains, 12 legs each in
+  2 h, no stalls).
+
+Open: the wye (three single-track branches to a triangle) still deadlocks with five trains: a train enters a branch
+from the triangle while another pulls out of a station at the branch's far end. When the first planned, the other
+was still in its station's ladder, off its route, and planned after it, so not in its scope; once on the branch they
+meet head-on. A train about to enter a single-track stretch with no passing place has to see trains that will come
+out of it.
 
 `FATSippTrain::bTrace` (tests only) makes the search note the moves it left out and why (`FATSippResult::Trace`).
 

@@ -45,7 +45,8 @@ than asked.
 | Ladder.NineTrains | 5+5 dead ends on ladders, 1 km single track | 9 | free slot |
 | Ladder.NineTrainsRandomStays | as above, stays 10-120 s, 4 h | 9 | free slot |
 | PassingLoops.FiveTrains | 1.8 km single track, 2 passing loops, 3+3 dead ends | 5 | free slot |
-| Wye.EightTrains | 3 branches of 800 m, triangle junction, 3 dead ends each | 8 | free slot, round the groups |
+| Wye.FiveTrains | 3 branches of 800 m, triangle junction, 3 dead ends each | 5 | free slot, round the groups |
+| Wye.EightTrains | as above, reported only (near saturation) | 8 | as above |
 
 Not a test: three trains whose timetables swap two stations (A Out 1 - In 1 and B In 1 - Out 1) can't run on one track
 with no passing place; no traffic logic can pass them.

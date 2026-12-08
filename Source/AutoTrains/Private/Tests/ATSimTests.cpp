@@ -811,6 +811,9 @@ namespace ATSim
 						*Train.Name, *Net.Names[Net.TrackOf(Train.Body.Exits.Last())], Train.Body.FrontToEnd / 100.f, Result.StandStep, Result.StandKind,
 						SlotTrain.IsValidIndex(Result.BlockedBy) ? *Trains[SlotTrain[Result.BlockedBy]].Name : TEXT("?"), *ResourceName(Result.BlockedAt),
 						SlotTrain.IsValidIndex(Result.SearchBlockedBy) ? *Trains[SlotTrain[Result.SearchBlockedBy]].Name : TEXT("-"), *ResourceName(Result.SearchBlockedAt), *Passes));
+					Log(FString::Printf(TEXT("    search: %d states, rejected motion %d tail %d stay %d climb %d junction %d, refused waits junction %d booked %d, out of room %d"),
+						Result.States, Result.RejectedMotion, Result.RejectedTail, Result.RejectedStay, Result.RejectedClimb, Result.RejectedJunction,
+						Result.SearchRefusedJunction, Result.SearchRefusedBooked, Result.bOutOfRoom ? 1 : 0));
 					LogBookings(*Cycle, SlotTrain);
 				}
 				Train.Plan = Result;

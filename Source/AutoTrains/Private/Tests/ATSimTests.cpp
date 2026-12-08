@@ -884,7 +884,7 @@ namespace ATSim
 						Train.WaitsFor.AddUnique(SlotTrain[Other]);
 					}
 				}
-				if (Train.Phase == EPhase::Docked && Now < 30.0)
+				if (Train.Phase == EPhase::Docked && (Now < 30.0 || (DebugTrains.Contains(SlotTrain[Slot]) && Now >= DebugFrom && Now <= DebugTo)))
 				{
 					Log(FString::Printf(TEXT("%s docked plan: %s%s, wait step %d until %+.1f s for %s, arrival %+.1f s, blocked by %s at %s, kind %d"), *Train.Name,
 						Result.bPlanned ? TEXT("planned") : TEXT("not planned"), Result.bFailed ? TEXT(" FAILED") : TEXT(""), Result.WaitStep, Result.WaitUntil - Now,
@@ -1716,9 +1716,9 @@ bool FATSimWyeFive::RunTest(const FString& Parameters)
 {
 	FWorld World;
 	WyeWorld(World, 5);
-	World.DebugTrains = {0, 2};
-	World.DebugFrom = 195.0;
-	World.DebugTo = 265.0;
+	World.DebugTrains = {3, 4};
+	World.DebugFrom = 1238.0;
+	World.DebugTo = 1260.0;
 	return Finish(*this, World, TEXT("Wye.FiveTrains"), 7200.0, 6);
 }
 

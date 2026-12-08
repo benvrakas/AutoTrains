@@ -1171,13 +1171,36 @@ namespace
 				// (Docs/Debugging.md, "3.3.0").
 				if (State.Step < 0 && !State.bStopped && StopAt - State.Pos < MinMove)
 				{
-					const float SoonEnd = FMath::Max(Train.FirstEnd, State.Pos + MinMove);
-					const int32 SoonJoint = Graph.JointOf[Run[0]];
-					const float SoonEnters = SoonEnd - (SoonJoint != INDEX_NONE ? Graph.JointFoul[SoonJoint] : 0.f);
 					const float SoonStop = State.Pos + FMath::Max(ForcedReach, MinMove);
-					if (SoonStop < SoonEnters && Reaches(SoonStop - State.Pos, 0.f))
+					float SoonEnd = 0.f;
+					for (int32 Link = 0; Link < Run.Num(); ++Link)
 					{
-						Move(Index, FRun(Run.GetData(), 1), SoonEnd, SoonStop, 0.f, true, RunAccel, RunBrake);
+						SoonEnd = Link == 0 ? FMath::Max(Train.FirstEnd, State.Pos + MinMove) : SoonEnd + Graph.Length[Graph.TrackOf[Run[Link]]];
+						// Where the next switch's zone or a crossing zone on this track begins: the stop has to be short of it.
+						const int32 SoonJoint = Link + 1 < Run.Num() || !bGoalNode ? Graph.JointOf[Run[Link]] : INDEX_NONE;
+						float Enters = SoonEnd - (SoonJoint != INDEX_NONE ? Graph.JointFoul[SoonJoint] : 0.f);
+						const int32 LinkTrack = Graph.TrackOf[Run[Link]];
+						for (const FATSippZone& Zone : Graph.ZonesOf[LinkTrack])
+						{
+							float From = 0.f;
+							float To = 0.f;
+							ZoneSpan(Run[Link], Zone, From, To);
+							const float ZoneAt = SoonEnd - Graph.Length[LinkTrack] + From;
+							if (ZoneAt > State.Pos)
+							{
+								Enters = FMath::Min(Enters, ZoneAt);
+							}
+						}
+						if (SoonStop < Enters)
+						{
+							if (SoonStop <= SoonEnd && Reaches(SoonStop - State.Pos, 0.f))
+							{
+								Move(Index, FRun(Run.GetData(), Link + 1), SoonEnd, SoonStop, 0.f, true, RunAccel, RunBrake);
+								break;
+							}
+							continue;
+						}
+						break;
 					}
 				}
 				// Short of a crossing zone on the run (not on the goal's track), holding nothing past it.

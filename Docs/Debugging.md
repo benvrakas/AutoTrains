@@ -1188,6 +1188,116 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 3.4.0: junction flow: the grant follows the plan, junctions given from reachable speed, clear in time
+
+IB server log of 2026-12-10, 22:18 to 00:01 UTC (AT 3.3.0, ST 0.69.x, 86 trains, about 62 driving): 1,113
+`PASSED THROUGH` lines, about 650 an hour. Cause by what the passing train waited on:
+
+| Waited on | Pass-throughs |
+|---|---|
+| "its plan has no slot there yet", its plan "reaches its goal" | 399 |
+| its plan's wait, which kept slipping | 178 |
+| "holds" (mostly a crossing or switch in the same junction group) | 135 |
+| "stands on" | 59 |
+| "booked first" | 56 |
+| "on its way on before it can stand clear of the junction" | 50 |
+
+"Reaches its goal" was also what the line printed for a train with no plan at all. The 399 were trains held in place
+(1.18.0, `FindPhysicalHold`): planned as standing for good, so the grant gave them nothing ("no slot"). Of them 254
+waited at a switch, 141 on plain track behind a leader, 32 inside a junction group, 11 at a crossing; median 18 m from
+it, standing a median 6 s. 1,555 "is held where it stands by" lines in the same log. Two faults:
+
+- A standing train was held in place by any train within 30 m ahead on plain track, a leader already driving away
+  included, and in a junction by any vehicle on its way up to where it stands clear, a leader through it included unless
+  that leader went 3 m/s or more with every vehicle on this train's route. Each such train got its plan back only one to
+  two planning cycles (1.1 to 2.2 s) after the leader had moved on, so queues started slowly, one train at a time.
+- `PassHeldTrains` measured "5 s past its plan" from when the train came to a stand, plan or not. A train held in place
+  by a train crossing in front of it, which moves, was passed through it after 5 s: the safeguard firing on an ordinary
+  wait, about 230 an hour.
+
+Further causes, from the waits' reasons and the plan file `at-junction-flow.md` (user plans folder):
+
+- Inside a junction group the grant ignored bookings (2.1.0). Two trains whose routes cross inside a group were ordered
+  by who was granted first, not by the plan; the other stood at "crossing 55 in the same junction group: holds crossing
+  55" with its plan saying go.
+- `JunctionReach` came from cruise speed, so a standing train held every junction group within its stopping distance
+  from cruise (about a kilometre at 120 km/h) from the moment its plan let it go.
+- A booking counted until the next cycle landed: 1.1 to 2.2 s after its train had passed (88 % of "booked first" waits
+  were on locked bookings, 53 % of those already past their planned clear).
+- A train could go onto a switch or crossing only once the other train's rear was physically out, then started from a
+  stand 13 m back (0.44 m/s² median from a stand): the junction stood idle 8 to 10 s per handover.
+
+**Changes:**
+
+- **Held in place**: a train ahead on the route the same way that moves (50 cm/s or more) holds nobody behind it in
+  place (`FindStandingWithin`); the plan puts the follower behind it and the follow limit keeps the distance. A leader
+  through a junction (`IsLeaderThrough`) is any managed train ahead the same way that moves and is sure to travel far
+  enough that its rear clears the group (`GetSureTravel`), with no speed floor; one still coming on from another track
+  is out of the switch it comes on by in time (clear in time, below).
+- **Pass-through**: a train held in place, or with no plan yet, has no plan to be past: `StandGo` starts only once its
+  plan is in.
+- **Plan order inside a junction group** (`CanEnter`, bOrder false): an earlier booking of another train counts again,
+  unless that train waits on this one (its `BlockedBy`, followed up to 4 trains): two trains each booked first on a
+  different zone of one group would otherwise refuse each other for good, the 2.1.0 deadlock. Not where the train can't
+  stop short any more.
+- **Passed bookings**: a booking whose owner is driven, doesn't hold the resource and no longer has it on its route
+  ahead doesn't count (`HasPassed`), from the moment the rear is out.
+- **Junctions given from reachable speed**: `JunctionReach` from the speed the train can reach within 10 s at its
+  locomotives' full traction (`JunctionReachSeconds`), at most cruise; a train at cruise is unchanged. The driver's
+  target stays well above the speed it has, so a train getting going isn't throttled by the shorter grant.
+- **Clear in time** (`GetLeaveDistance`, `GetSureTravel`, `GetEarliestArrival`, `ClearsInTime`): a switch zone, crossing
+  zone or track another train still has a vehicle on is given when that train is leaving it (its front past the zone's
+  start) and is sure to be out before this one can get there:
+  - D: how far its front travels until its rear is out (route as far as the front has come, then the body walked back
+    over the tracks it stands on; + 1 m for overhangs).
+  - G: how far it is sure to travel: to its authority's end less its stop margin (its goal when that is where its
+    authority ends), and no further than its own leaders let it with their strongest braking, less the stop distance.
+  - Latest clear L, braking no harder than evenly to a stop at G from its speed v: `(2G/v)(1 - sqrt(1 - D/G))`. Not when
+    G < D or v < 1 m/s.
+  - Earliest arrival E of this train's front at the zone's start: 1.5 times its locomotives' full traction from its
+    speed (a slope down or the hill help adds to traction), up to its top speed.
+  - Given when L + 1.5 s <= E (`ClearMarginSeconds`); kept while L <= E. The leaving train goes into `FollowedTrains`, so
+    the follow limit keeps this train able to stop behind its vehicles on its path, and the overlap checks allow the
+    shared resource.
+  - The booking of a train leaving the resource is left to this check, not to booking order.
+  - `FindJunctionBlocker` passes over a train with a vehicle on the way that leaves it for good in time
+    (`LeavesWayInTime`: its route doesn't come back onto the way within reach, and its rear is off every track and
+    switch zone of it before this train reaches its nearest vehicle). `FindPhysicalHold` uses it too.
+  - **Guard**: re-checked every update with the leaving train's state then. Not sure any more while this train can still
+    stop: the grant ends before the zone. Not sure any more once it can't: `traffic: CLEAR IN TIME MISSED:` warning and
+    it passes through (`GhostThrough`). Each such line is a bug to report.
+- **Planner, junction groups** (`ATSipp.cpp`, `Move`): what the front enters inside a group must be free from when the
+  front gets there, no longer from when the group was entered. Before, a train still leaving a zone further in the
+  group kept the follower's plan at the group's entry until it was out, so the plan never let a train go that the grant
+  could give in time. The train still never waits inside a group, and the grant still checks every zone.
+
+**Simulations** (Docs/Simulations.md; the sim drives by its own `JunctionLimit`, the same clear-in-time rule, and runs
+the real planner; the held-in-place, booking and pass-through changes are grant-side and not simulated). All 16 pass,
+no collisions or stalls, 0 misses. Against a baseline run of the same sims with the rule off and the old group gaps:
+
+| Scenario | Legs an hour (baseline) | Handover gap median (baseline) | Grants past a train clearing in time |
+|---|---|---|---|
+| Crossing.TwoRings | 240 (240) | 4.5 s (7.5 s) | 81 |
+| Roundabout.CrossedPair | 251 (251) | 15.5 s (15.5 s) | 34 |
+| Merge.SharedStretch | 147 (148) | 24.5 s (23.0 s) | 0 |
+| Wye.FiveTrains | 80.5 (82.0) | 20.0 s (19.5 s) | 21 |
+| Wye.EightTrains | 65.5 (67.0) | 11.5 s (11.5 s) | 7 |
+
+The crossing handover gap falls by 3 s; legs an hour don't change, as the sims' legs are bound by stations and single
+track, not by the junction. The sim's hard stops (a step braking harder than 1.5 times the brake) are there in the
+baseline as well (Wye.FiveTrains 215 against 164 now): almost all are the sim's driver braking for a plan's wait or a
+failed plan's stand moved closer by a new plan, a few for a junction the sim's gate doesn't give.
+
+**Measured** (per-minute line `planner: junction flow, last 60 s:`): handovers (a train onto a switch or crossing zone
+another train left at most 60 s before) with the gap median and p90, the speed onto it and how many had stood within
+20 s before; held-in-place spells that ended (median, p90); booking checks passed over as their train had passed;
+refusals keeping the plan's order inside groups and orders given up for a train waiting on this one; grants past a
+train clearing in time; misses.
+
+Watch on the next runs: `PASSED THROUGH` (far below 650 an hour), `CLEAR IN TIME MISSED` (none), CROSSING ENTRY,
+CHECK FAILED and DEADLOCK lines (no rise), the handover gap, trains slowing before junctions they are then given
+(3.1.0), and forced or full brakes.
+
 ## 3.3.0: push-pull, found with the offline simulations (Docs/Simulations.md)
 
 The IB water line (two dead-end stations at each end of a 100 m single track, 96 m push-pull trains) deadlocked with two

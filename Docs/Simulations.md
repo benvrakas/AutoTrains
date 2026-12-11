@@ -8,7 +8,9 @@ the planner's trace of why, the bookings at the time), and a timeline every 10 s
 
 The flow line: legs an hour (all trains), handovers (a train onto a switch or crossing zone another train left at most
 60 s before) with the gap's median and p90, hard stops (a step that would need more than 1.5 times the brakes: a way
-taken back too late), grants past a train clearing in time and misses of those.
+taken back too late; the first 30 are logged as `HARD STOP` with what the train stopped for), grants past a train
+clearing in time and misses of those. `FWorld::bClearInTime` off gives the junction gate as it was before 3.4.0, for a
+baseline run.
 
 ## What is simulated
 

@@ -274,7 +274,7 @@ namespace ATSim
 		int32 Stalls = 0;
 		// Junction flow: who left each switch or crossing zone last and when, the gaps to the next train onto it [s], stops
 		// harder than the brakes allow, grants past a train clearing in time and misses of those.
-		TMap<int32, TPair<int32, double>> Left;
+		TMap<int32, TPair<int32, double>> LeftAt;
 		TArray<float> HandoverGaps;
 		int32 HardStops = 0;
 		int32 ClearGrants = 0;
@@ -537,7 +537,7 @@ namespace ATSim
 					{
 						continue;
 					}
-					Out.Locked.AddUnique(Zone.Resource);
+					Out.Locked.Add(Zone.Resource);
 					if (Index > 0)
 					{
 						FATSippPass Tail;
@@ -856,7 +856,7 @@ namespace ATSim
 				}
 				for (const int32 Resource : On)
 				{
-					const TPair<int32, double>* Last = Train.OnJunctions.Contains(Resource) ? nullptr : Left.Find(Resource);
+					const TPair<int32, double>* Last = Train.OnJunctions.Contains(Resource) ? nullptr : LeftAt.Find(Resource);
 					if (Last && Last->Key != Index && Now - Last->Value <= 60.0)
 					{
 						HandoverGaps.Add(static_cast<float>(Now - Last->Value));
@@ -866,7 +866,7 @@ namespace ATSim
 				{
 					if (!On.Contains(Resource))
 					{
-						Left.Add(Resource, {Index, Now});
+						LeftAt.Add(Resource, {Index, Now});
 					}
 				}
 				Train.OnJunctions = On;

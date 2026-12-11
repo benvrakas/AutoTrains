@@ -1500,8 +1500,10 @@ namespace
 			}
 			// Junction groups (Docs/Debugging.md, "1.17.0"): the first switch or crossing zone the front enters on this move
 			// begins one, unless the train is in one already; it lasts until the whole body is clear of every zone entered on
-			// the way. What the front enters in a group must be free from when the group was entered, of trains the same way
-			// too, so the train enters a junction only when it can drive on to where it stands clear of it.
+			// the way. The train never waits inside a group, and what the front enters there must be free when it gets there,
+			// of trains the same way too unless they are on their way through: it enters a junction only when it can drive on
+			// to where it stands clear of it. Free from when it gets there, not from when it entered the group: a train still
+			// leaving a zone further in is out by then, as the grant gives it (clear in time, "3.4.0").
 			struct FGroup
 			{
 				float StartAt = 0.f;
@@ -1588,10 +1590,9 @@ namespace
 				for (int32 New = 0; New < News.Num(); ++New)
 				{
 					const bool bOnMove = News[New].EnterAt > State.Pos;
-					// In a group: free from when the group was entered. In one entered before this move, a later departure
-					// doesn't move that time, so no later departure helps.
+					// In a group entered before this move, a later departure doesn't help: it doesn't wait inside one.
 					const int32 Group = GroupOf[New];
-					const double From = Group != INDEX_NONE ? GroupTime[Group] : Enters[New];
+					const double From = Enters[New];
 					const bool bFixed = Group != INDEX_NONE && Groups[Group].First == INDEX_NONE;
 					double Retry = 0.0;
 					int32 By = INDEX_NONE;
@@ -1664,7 +1665,7 @@ namespace
 						{
 							const int32 Group = GroupOf[New];
 							const bool bFixed = Group != INDEX_NONE && Groups[Group].First == INDEX_NONE;
-							const double From = Group != INDEX_NONE ? GroupTime[Group] : Enters[New];
+							const double From = Enters[New];
 							FGap After;
 							double Retry = 0.0;
 							int32 By = INDEX_NONE;

@@ -129,9 +129,6 @@ struct FATTrafficTrain
 	// Trains this one counted as moving out of its way when it claimed track they hold. Apart from trains ahead of it
 	// the same way, only these lead it.
 	TSet<TWeakObjectPtr<AFGTrain>> FollowedTrains;
-	// Trains it was given a switch, crossing zone or track while they still had a vehicle there, as they are sure to be
-	// out of it before it gets there (ClearsInTime).
-	TSet<TWeakObjectPtr<AFGTrain>> ClearingTrains;
 	// The train leaving a resource this train can no longer stop short of that is no longer sure to be out of it in time;
 	// set by the grant, handled after it.
 	TWeakObjectPtr<AFGTrain> ClearMissedBy;

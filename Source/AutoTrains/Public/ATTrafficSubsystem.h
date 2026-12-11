@@ -129,6 +129,12 @@ struct FATTrafficTrain
 	// Trains this one counted as moving out of its way when it claimed track they hold. Apart from trains ahead of it
 	// the same way, only these lead it.
 	TSet<TWeakObjectPtr<AFGTrain>> FollowedTrains;
+	// Trains it was given a switch, crossing zone or track while they still had a vehicle there, as they are sure to be
+	// out of it before it gets there (ClearsInTime).
+	TSet<TWeakObjectPtr<AFGTrain>> ClearingTrains;
+	// The train leaving a resource this train can no longer stop short of that is no longer sure to be out of it in time;
+	// set by the grant, handled after it.
+	TWeakObjectPtr<AFGTrain> ClearMissedBy;
 	float Length = 0.f;
 	float Speed = 0.f;
 	// Mass with cargo, from the vehicles. [kg]
@@ -194,6 +200,10 @@ struct FATTrafficTrain
 	// standing there for good, with no plan of its own, until it isn't (Docs/Debugging.md, "1.18.0").
 	bool bHeldInPlace = false;
 	TWeakObjectPtr<AFGTrain> HeldInPlaceBy;
+	// Since when it has been held in place (world seconds, -1 if not), for the planner summary.
+	double HeldInPlaceSince = -1.0;
+	// The last update it stood still (world seconds, -1 if never), for the handover counts.
+	double LastStoodAt = -1.0;
 	bool bWaitsForParked = false;
 	// The last switch reported as set for another train as it reached it.
 	const UFGRailroadTrackConnectionComponent* WrongSwitch = nullptr;
@@ -751,10 +761,12 @@ private:
 	// Sets State's claims: the route resources from its front up to its stopping distance plus lookahead that it may
 	// enter now: booked for it, no other train booked there first or standing there, except one it follows the same way.
 	void GrantFromPlan(FATTrafficTrain& State, double Now);
-	// Returns true if Self may enter Key, at its route step Index, with its booking entering at Enter (bHeldBefore: it
-	// was granted it last time; bCommitted: it can't stop short of it any more): nobody else owns it, and it kept it or
-	// no train that doesn't own it goes first by the plan; otherwise sets the train in the way and why. A train it follows
-	// the same way is added to its followed trains.
+	// Returns true if Self may enter Key, at its route step Index, At [cm] ahead of its front, with its booking entering
+	// at Enter (bHeldBefore: it was granted it last time; bCommitted: it can't stop short of it any more): nobody else
+	// owns it or one that does is sure to be out of it in time, and it kept it or no train that doesn't own it goes first
+	// by the plan (inside a junction group given whole, bOrder false: by the plan unless that train waits on this one);
+	// otherwise sets the train in the way and why. A train it follows the same way is added to its followed trains, one
+	// it goes in behind as it clears in time to its clearing trains.
 	// Where the front is when the whole body is clear of every switch and crossing zone of the junction group whose
 	// first zone is on route step Index from JunctionAt [cm from the front] on: zones starting before the body has
 	// cleared the last join the group (Docs/Debugging.md, "1.17.0"). The route's end if that is sooner. [cm]
@@ -765,7 +777,8 @@ private:
 	const FATTrafficTrain* FindVehicleWithin(const FATTrafficTrain& State, float Until, const TArray<const FATTrafficTrain*>* Skip = nullptr) const;
 	// The train that keeps State out of a junction group it stands clear of at GroupEnd [cm from the front]: the nearest
 	// with a vehicle on its path up to there and its stop distance, except trains ahead going the same way through it
-	// (IsLeaderThrough), which it follows; those go into OutFollowed. Nullptr if none. With OutStandAt, a standing train it
+	// (IsLeaderThrough) and trains leaving its path in time (LeavesWayInTime), which it follows; those go into
+	// OutFollowed. Nullptr if none. With OutStandAt, a standing train it
 	// may queue behind inside the group (GetQueueStand) is no blocker either: OutStandAt is where its front stands then
 	// [cm], else -1.
 	const FATTrafficTrain* FindJunctionBlocker(const FATTrafficTrain& State, float GroupEnd, TArray<const FATTrafficTrain*>* OutFollowed = nullptr,
@@ -773,8 +786,9 @@ private:
 	// Where State's front stands queued behind Leader, a train standing (or docked) ahead on its route [cm], if no other
 	// train has a switch or crossing zone booked that its body would stand on there; -1 if not (Docs/Debugging.md, "3.2.0").
 	float GetQueueStand(const FATTrafficTrain& State, const FATTrafficTrain& Leader) const;
-	// Other is a managed train ahead of State on its route going the same way, moving, with every vehicle on State's
-	// route, and may drive far enough that its rear clears GroupEnd (Docs/Debugging.md, "3.1.0").
+	// Other is a managed train ahead of State on its route going the same way, moving, sure to travel far enough that its
+	// rear clears GroupEnd (GetSureTravel), and any vehicle still on another track is out of the switch it comes onto
+	// State's route by in time (ClearsInTime) (Docs/Debugging.md, "3.1.0", "3.4.0").
 	bool IsLeaderThrough(const FATTrafficTrain& State, const FATTrafficTrain& Other, float GroupEnd) const;
 
 	// How far ahead a plan of this train books for the others (FATSippTrain::Horizon): to the first place at least its
@@ -788,11 +802,39 @@ private:
 	TMap<const AFGBuildableRailroadTrack*, TArray<const UFGRailroadTrackConnectionComponent*>> mRouteExits;
 
 	// What holds a standing self-driving train where it is, whatever any plan says: a vehicle of another train on its way
-	// on up to where it would stand clear of the junction it waits at, or close ahead of it on plain track. nullptr if
-	// nothing does.
+	// on up to where it would stand clear of the junction it waits at (FindJunctionBlocker), or close ahead of it on plain
+	// track and not moving on ahead of it the same way. nullptr if nothing does.
 	const FATTrafficTrain* FindPhysicalHold(const FATTrafficTrain& State) const;
+	// FindVehicleWithin, passing over trains ahead on State's route the same way that are moving.
+	const FATTrafficTrain* FindStandingWithin(const FATTrafficTrain& State, float Until) const;
 
-	bool CanEnter(FATTrafficTrain& Self, const FResourceKey& Key, int32 Index, double Enter, bool bHeldBefore, bool bCommitted,
+	// Clear in time (Docs/Debugging.md, "3.4.0").
+	// How far Holder's front travels until its rear is out of Key, which its front has entered already; -1 if its front
+	// hasn't entered Key yet, or Key isn't under it. [cm]
+	float GetLeaveDistance(const FATTrafficTrain& Holder, const FResourceKey& Key) const;
+	// How far Holder is sure to travel on from where it is: up to the end of its authority (its goal when that is where
+	// its authority ends), and no further than its own leaders let it with their strongest braking; 0 for a train this
+	// mod doesn't drive. [cm]
+	float GetSureTravel(const FATTrafficTrain& Holder) const;
+	// The soonest State's front can be Distance ahead, at the full traction of its locomotives from its speed now. [s]
+	float GetEarliestArrival(const FATTrafficTrain& State, float Distance) const;
+	// Whether Holder, moving, is sure to have its rear Clear [cm] on (GetLeaveDistance) before State's front can be At [cm]
+	// ahead, by ClearMarginSeconds with bMargin (a new grant; one kept needs no margin): within the travel it is sure of,
+	// braking no harder than evenly to a stop at its end.
+	bool ClearsInTime(const FATTrafficTrain& State, const FATTrafficTrain& Holder, float Clear, float At, bool bMargin = true) const;
+	// Whether Other, with a vehicle on State's route up to Until [cm from the front], is leaving that stretch for good and
+	// clears it in time (ClearsInTime) before State's front reaches its nearest vehicle.
+	bool LeavesWayInTime(const FATTrafficTrain& State, const FATTrafficTrain& Other, float Until) const;
+	// Whether a booking of Owner on Key no longer counts: Owner is driven, not docked, doesn't hold Key and Key isn't on
+	// its route ahead any more.
+	bool HasPassed(const FATTrafficTrain& Owner, const FResourceKey& Key) const;
+	// Whether Waiter waits for Target, directly or through up to JunctionWaitChain trains each waiting for the next.
+	bool WaitsOn(const FATTrafficTrain& Waiter, const FATTrafficTrain& Target) const;
+	// Counts the switches and crossing zones State has just come onto that another train left a moment before, and notes
+	// the ones it has just left. WasOnJoints, WasOnCrossings: the ones it was on before.
+	void NoteHandovers(FATTrafficTrain& State, const TSet<int32>& WasOnJoints, const TSet<int32>& WasOnCrossings, double Now);
+
+	bool CanEnter(FATTrafficTrain& Self, const FResourceKey& Key, int32 Index, float At, double Enter, bool bHeldBefore, bool bCommitted,
 		const UFGRailroadTrackConnectionComponent* Via, const UFGRailroadTrackConnectionComponent* Exit, double Now, const FATTrafficTrain*& OutBlocker,
 		FString& OutWhy, bool bOrder = true) const;
 	// Returns true if Other has a vehicle on the switch's fouling zone or crossing zone Key on a track that isn't on
@@ -858,6 +900,28 @@ private:
 	// crossing one another train holds.
 	FString mLastDoubleHold;
 	TSet<FString> mLoggedCrossings;
+	// Handovers since the last summary: who left each switch and crossing zone last and when (world seconds), the gaps
+	// from one train's rear out to the next train's front in [s], the speeds trains came onto them at [cm/s], and how
+	// many of those trains had stood within HandoverStoodSeconds before.
+	struct FATLeft
+	{
+		TWeakObjectPtr<AFGTrain> Train;
+		double At = 0.0;
+	};
+	TMap<int32, FATLeft> mJointLeft;
+	TMap<int32, FATLeft> mCrossingLeft;
+	TArray<float> mHandoverGaps;
+	TArray<float> mHandoverSpeeds;
+	int32 mHandoverStood = 0;
+	// Held-in-place spells that ended since the last summary, in [s]; bookings passed over as their owner had passed
+	// the place; plan orders kept inside junction groups and ones given up for a train that waits on this one; grants
+	// past a train clearing in time, and misses.
+	TArray<float> mHeldSpells;
+	mutable int32 mPassedBookings = 0;
+	mutable int32 mGroupOrderWaits = 0;
+	mutable int32 mGroupOrderYields = 0;
+	mutable int32 mClearInTimeGrants = 0;
+	int32 mClearMisses = 0;
 	// Pairs of tracks the game counts as overlapping that were logged as not crossing.
 	TSet<FString> mLoggedClearPairs;
 

@@ -95,6 +95,15 @@ namespace
 	constexpr float PassPlanWaitReach = 5000.f;
 	// A train in the way slower than this counts as standing there: the train behind queues instead of passing. [cm/s]
 	constexpr float PassMovingSpeed = 100.f;
+	// Clear in time (Docs/Debugging.md, "3.4.0"): a train leaving a resource is out of another train's way in time when
+	// its rear is out this long before that train can get there; only a train at least this fast counts as leaving; a
+	// train can get there no sooner than at this share of its locomotives' full traction (more than all of it: a slope
+	// down or the hill help adds to it). [s] [cm/s]
+	constexpr float ClearMarginSeconds = 1.5f;
+	constexpr float ClearMovingSpeed = 100.f;
+	constexpr float ArrivalTractionShare = 1.5f;
+	// What a leaving train still needs to be out of a resource gets this added for vehicles' overhangs. [cm]
+	constexpr float LeaveTolerance = 100.f;
 	// A wait ends once the train is let go for this long without a break, or once it moves faster than PlannerWaitSpeed. [s]
 	constexpr float WaitEndFreeSeconds = 3.f;
 
@@ -427,6 +436,11 @@ void AATTrafficSubsystem::UpdateTraffic(float DeltaSeconds)
 	// Rebuilt since the last update, here or when traffic control came on: the crossings are numbered anew.
 	const bool bRenumbered = mConflictsBuiltAt != mConflictsSeenAt;
 	mConflictsSeenAt = mConflictsBuiltAt;
+	if (bRenumbered)
+	{
+		mJointLeft.Reset();
+		mCrossingLeft.Reset();
+	}
 
 	TArray<AFGTrain*> Trains;
 	if (AFGRailroadSubsystem* Railroad = AFGRailroadSubsystem::Get(GetWorld()))
@@ -445,10 +459,12 @@ void AATTrafficSubsystem::UpdateTraffic(float DeltaSeconds)
 		Seen.Add(Train);
 		FATTrafficTrain& State = mTrains.FindOrAdd(Train);
 		const TSet<int32> WasOnCrossings = State.OccupiedCrossings;
+		const TSet<int32> WasOnJoints = State.OccupiedJoints;
 		ReadTrain(State, Train);
 		if (!bRenumbered)
 		{
 			LogCrossingEntries(State, WasOnCrossings, WorldNow);
+			NoteHandovers(State, WasOnJoints, WasOnCrossings, WorldNow);
 		}
 		TrackDocking(State, Train, WorldNow);
 		UpdateDrive(State, Train, WorldNow);
@@ -1116,6 +1132,165 @@ float AATTrafficSubsystem::GetTailClearDistance(const FATTrafficTrain& Holder, c
 	return Distance;
 }
 
+float AATTrafficSubsystem::GetLeaveDistance(const FATTrafficTrain& Holder, const FResourceKey& Key) const
+{
+	if (Holder.Route.Num() == 0 || !Holder.Route[0].Exit)
+	{
+		return -1.f;
+	}
+	// The far end of Key along the train's way [cm from the front], from the route as far as the front has come.
+	auto Out = [&Holder](float Far) { return FMath::Max(Far + Holder.Length + LeaveTolerance, 0.f); };
+	for (int32 Index = 0; Index < Holder.Route.Num(); ++Index)
+	{
+		const FATRouteStep& Step = Holder.Route[Index];
+		const float End = Step.EndDistance - Holder.FrontAhead;
+		const float Begin = End - Step.Track->GetLength();
+		const int32 Joint = Index > 0 ? GetJoint(Holder.Route[Index - 1].Exit) : INDEX_NONE;
+		if (Key.Joint != INDEX_NONE && Joint == Key.Joint)
+		{
+			const float Foul = GetJointFoulDistance(Joint);
+			return Begin - Foul <= 0.f ? Out(Begin + Foul) : -1.f;
+		}
+		if (Begin > 0.f)
+		{
+			return -1.f;
+		}
+		if (Key.Track && Step.Track == Key.Track)
+		{
+			return Out(End);
+		}
+		if (Key.Crossing != INDEX_NONE)
+		{
+			for (const FATZone& Zone : GetZones(Step.Track))
+			{
+				if (Zone.Crossing != Key.Crossing)
+				{
+					continue;
+				}
+				float From = 0.f;
+				float To = 0.f;
+				GetZoneAlong(Zone, Step.Track, Step.Exit, From, To);
+				return Begin + From <= 0.f ? Out(Begin + To) : -1.f;
+			}
+		}
+	}
+	// Under the body behind the front's track: walked back from that track's entry over the tracks it stands on.
+	const FATRouteStep& First = Holder.Route[0];
+	float ExitAt = First.EndDistance - First.Track->GetLength() - Holder.FrontAhead;
+	const UFGRailroadTrackConnectionComponent* Entry = First.Exit->GetOpposite();
+	TSet<const AFGBuildableRailroadTrack*, DefaultKeyFuncs<const AFGBuildableRailroadTrack*>, TInlineSetAllocator<8>> Walked;
+	Walked.Add(First.Track);
+	while (Entry && Walked.Num() <= Holder.Occupied.Num())
+	{
+		const UFGRailroadTrackConnectionComponent* Behind = nullptr;
+		for (const UFGRailroadTrackConnectionComponent* Other : Entry->GetConnections())
+		{
+			const AFGBuildableRailroadTrack* Track = Other ? Other->GetTrack() : nullptr;
+			if (Track && Holder.Occupied.Contains(const_cast<AFGBuildableRailroadTrack*>(Track)) && !Walked.Contains(Track))
+			{
+				Behind = Other;
+				break;
+			}
+		}
+		if (!Behind)
+		{
+			break;
+		}
+		const AFGBuildableRailroadTrack* Track = Behind->GetTrack();
+		Walked.Add(Track);
+		if (Key.Joint != INDEX_NONE && GetJoint(Behind) == Key.Joint)
+		{
+			return Out(ExitAt + GetJointFoulDistance(Key.Joint));
+		}
+		if (Key.Track == Track)
+		{
+			return Out(ExitAt);
+		}
+		const float EntryAt = ExitAt - Track->GetLength();
+		if (Key.Crossing != INDEX_NONE)
+		{
+			for (const FATZone& Zone : GetZones(Track))
+			{
+				if (Zone.Crossing == Key.Crossing)
+				{
+					float From = 0.f;
+					float To = 0.f;
+					GetZoneAlong(Zone, Track, Behind, From, To);
+					return Out(EntryAt + To);
+				}
+			}
+		}
+		ExitAt = EntryAt;
+		Entry = Behind->GetOpposite();
+	}
+	return -1.f;
+}
+
+float AATTrafficSubsystem::GetSureTravel(const FATTrafficTrain& Holder) const
+{
+	const AFGTrain* Train = Holder.Train.Get();
+	if (!Train || !Holder.bManaged || Train->IsDocked() || Holder.Route.Num() == 0 || Holder.GhostUntil >= 0.0)
+	{
+		return 0.f;
+	}
+	float Sure = 0.f;
+	if (Holder.bAuthorityToGoal)
+	{
+		Sure = Holder.Route.Last().EndDistance - Holder.FrontAhead - GetStopDistance();
+	}
+	else
+	{
+		const float Authority = GetAuthorityDistance(Train);
+		if (Authority < 0.f)
+		{
+			return 0.f;
+		}
+		Sure = Authority - Holder.StopMargin;
+	}
+	float HardLimit = -1.f;
+	const float FollowLimit = GetFollowLimit(Train, Holder, HardLimit);
+	if (FollowLimit >= 0.f)
+	{
+		Sure = FMath::Min(Sure, FollowLimit - GetStopDistance());
+	}
+	return FMath::Max(Sure, 0.f);
+}
+
+float AATTrafficSubsystem::GetEarliestArrival(const FATTrafficTrain& State, float Distance) const
+{
+	if (Distance <= 0.f)
+	{
+		return 0.f;
+	}
+	const float Accel = GetAcceleration(State, ArrivalTractionShare);
+	const float Speed = FMath::Abs(State.Speed);
+	const float Top = FMath::Max3(Speed, GetTopSpeed(State.Train.Get()), GetRouteSpeed(State).Cruise);
+	const float ToTop = (Top - Speed) / Accel;
+	const float RunUp = Speed * ToTop + 0.5f * Accel * ToTop * ToTop;
+	if (Distance <= RunUp)
+	{
+		return (FMath::Sqrt(Speed * Speed + 2.f * Accel * Distance) - Speed) / Accel;
+	}
+	return ToTop + (Distance - RunUp) / Top;
+}
+
+bool AATTrafficSubsystem::ClearsInTime(const FATTrafficTrain& State, const FATTrafficTrain& Holder, float Clear, float At, bool bMargin) const
+{
+	const float Speed = FMath::Abs(Holder.Speed);
+	if (Clear < 0.f || At <= 0.f || Speed < ClearMovingSpeed)
+	{
+		return false;
+	}
+	const float Sure = GetSureTravel(Holder);
+	if (Sure < Clear || Sure <= 0.f)
+	{
+		return false;
+	}
+	// Braking evenly from its speed to a stop at Sure, its rear is out by Latest.
+	const float Latest = 2.f * Sure / Speed * (1.f - FMath::Sqrt(FMath::Max(0.f, 1.f - Clear / Sure)));
+	return Latest + (bMargin ? ClearMarginSeconds : 0.f) <= GetEarliestArrival(State, At);
+}
+
 int32 AATTrafficSubsystem::GetRouteOrder(const FATTrafficTrain& Self, const FATTrafficTrain& Other) const
 {
 	if (Other.Route.Num() == 0 || Self.Route.Num() == 0)
@@ -1464,7 +1639,9 @@ void AATTrafficSubsystem::PassHeldTrains()
 	{
 		FATTrafficTrain& State = Pair.Value;
 		const AFGTrain* Train = State.Train.Get();
-		if (!Train || !State.bManaged || Train->IsDocked() || State.StoppedSeconds <= 0.f)
+		// Held in place, or not planned yet: it has no plan to be past, so it is past nothing until its plan is in
+		// (Docs/Debugging.md, "3.4.0").
+		if (!Train || !State.bManaged || Train->IsDocked() || State.StoppedSeconds <= 0.f || State.bHeldInPlace || !State.bHasPlan)
 		{
 			State.StandGo = -1.0;
 			continue;

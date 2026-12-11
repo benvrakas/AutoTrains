@@ -34,14 +34,20 @@ namespace
 	constexpr float FollowStuckDistance = 3000.f;
 	// A train slower than this plans from standing. [cm/s]
 	constexpr float StandingSpeed = 50.f;
-	// A train ahead going the same way at least this fast is followed into a junction group, not waited for. [cm/s]
-	constexpr float JunctionFollowSpeed = 300.f;
 	// Most trains in a row followed into one junction group.
 	constexpr int32 JunctionFollowMost = 4;
 	// The farthest a switch fouls from its point (JointFoulMax), for what a standing body covers. [cm]
 	constexpr float QueueCoverReach = 15000.f;
-	// A switch or crossing zone is given no earlier than this long before the train must start braking for it. [s]
+	// A switch or crossing zone is given no earlier than this long before the train must start braking for it, from the
+	// speed it can reach within JunctionReachSeconds at its locomotives' full traction. [s]
 	constexpr float JunctionGrantSeconds = 2.f;
+	constexpr float JunctionReachSeconds = 10.f;
+	// Most trains followed along a chain of waits when looking for one that waits on a given train.
+	constexpr int32 JunctionWaitChain = 4;
+	// A train coming onto a switch or crossing zone another train left at most this long before counts as a handover; one
+	// that stood still at most HandoverStoodSeconds before came from a stand. [s]
+	constexpr double HandoverWindowSeconds = 60.0;
+	constexpr double HandoverStoodSeconds = 20.0;
 	// Least time between two log lines about a stuck train's route searches that found nothing. [s]
 	constexpr double SearchNoneLogSeconds = 30.0;
 	// A driven-to goal counts as reached by a standing train whose front is no more than this short of its stop point. [cm]
@@ -671,7 +677,7 @@ bool AATTrafficSubsystem::FindLeg(const FATTrafficTrain& State, AFGBuildableRail
 	return OutRoute.Num() > 0;
 }
 
-bool AATTrafficSubsystem::CanEnter(FATTrafficTrain& Self, const FResourceKey& Key, int32 Index, double Enter, bool bHeldBefore, bool bCommitted,
+bool AATTrafficSubsystem::CanEnter(FATTrafficTrain& Self, const FResourceKey& Key, int32 Index, float At, double Enter, bool bHeldBefore, bool bCommitted,
 	const UFGRailroadTrackConnectionComponent* Via, const UFGRailroadTrackConnectionComponent* Exit, double Now, const FATTrafficTrain*& OutBlocker,
 	FString& OutWhy, bool bOrder) const
 {
@@ -690,10 +696,12 @@ bool AATTrafficSubsystem::CanEnter(FATTrafficTrain& Self, const FResourceKey& Ke
 	// follow limit keeps the distance.
 	auto IsFollowed = [this, &Self](const FATTrafficTrain* Other) { return Other && Other->bManaged && GetRouteOrder(Self, *Other) > 0; };
 	// Among trains that don't own it, the plan's order decides: a train ahead on this route first, then the earlier
-	// booking. What this train was granted before it keeps, except behind a train ahead of it on its route. Not inside a
-	// junction group it was given (bOrder false): the order decided who entered the group first, and the group is its
-	// own until it is through (Docs/Debugging.md, "2.1.0").
-	if (const TArray<FBooking>* Bookings = bOrder ? mBookings.Find(Key) : nullptr)
+	// booking; a booking whose owner has passed the place no longer counts. What this train was granted before it keeps,
+	// except behind a train ahead of it on its route. Inside a junction group whose entry it was given (bOrder false), an
+	// earlier booking counts unless its owner waits on this train, or this train can't stop short of it: two trains each
+	// booked first on a different zone of one group would otherwise refuse each other for good (Docs/Debugging.md,
+	// "2.1.0", "3.4.0").
+	if (const TArray<FBooking>* Bookings = bOrder || !bCommitted ? mBookings.Find(Key) : nullptr)
 	{
 		for (const FBooking& Booking : *Bookings)
 		{
@@ -724,6 +732,28 @@ bool AATTrafficSubsystem::CanEnter(FATTrafficTrain& Self, const FResourceKey& Ke
 				Self.FollowedTrains.Add((*Other)->Train);
 				continue;
 			}
+			// Passed it: the booking no longer counts. On its way out of it: whether it is out in time is the check below.
+			if (Other && Booking.Enter <= Now)
+			{
+				if (HasPassed(**Other, Key))
+				{
+					++mPassedBookings;
+					continue;
+				}
+				if (At > 0.f && GetLeaveDistance(**Other, Key) >= 0.f)
+				{
+					continue;
+				}
+			}
+			if (!bOrder && !bAheadHere)
+			{
+				if (!Other || WaitsOn(**Other, Self))
+				{
+					++mGroupOrderYields;
+					continue;
+				}
+				++mGroupOrderWaits;
+			}
 			OutBlocker = Other ? *Other : nullptr;
 			OutWhy = FString::Printf(TEXT("booked first on %s (%s, enters in %s, clear in %s)"), *ResourceName(Key.Track, Key.Joint, Key.Crossing),
 				Booking.bLocked ? TEXT("locked") : Booking.bHeld ? TEXT("held") : Booking.bCommitted ? TEXT("committed") : TEXT("planned"),
@@ -751,10 +781,32 @@ bool AATTrafficSubsystem::CanEnter(FATTrafficTrain& Self, const FResourceKey& Ke
 			Self.FollowedTrains.Add(Other.Train);
 			continue;
 		}
+		// On its way out of it, and sure to be out before this train can get there: this one goes in behind it, keeping its
+		// distance from it as from a train it follows (Docs/Debugging.md, "3.4.0").
+		const float Leave = At > 0.f ? GetLeaveDistance(Other, Key) : -1.f;
+		if (Leave >= 0.f && ClearsInTime(Self, Other, Leave, At, !bHeldBefore))
+		{
+			Self.FollowedTrains.Add(Other.Train);
+			mClearInTimeGrants += bHeldBefore ? 0 : 1;
+			continue;
+		}
+		// Given it before as that train was sure to be out in time, no longer sure to be out before this train gets there,
+		// and this train past stopping short of it: it goes on, and the grant reports the miss.
+		if (Leave >= 0.f && bHeldBefore && bCommitted && Other.GhostUntil < 0.0)
+		{
+			Self.FollowedTrains.Add(Other.Train);
+			Self.ClearMissedBy = Other.Train;
+			continue;
+		}
 		const bool bStands = Key.Joint != INDEX_NONE ? Other.OccupiedJoints.Contains(Key.Joint)
 			: Key.Crossing != INDEX_NONE ? Other.OccupiedCrossings.Contains(Key.Crossing) : Other.Occupied.Contains(const_cast<AFGBuildableRailroadTrack*>(Key.Track));
 		OutBlocker = &Other;
 		OutWhy = FString::Printf(TEXT("%s %s"), bStands ? TEXT("stands on") : TEXT("holds"), *ResourceName(Key.Track, Key.Joint, Key.Crossing));
+		if (Leave >= 0.f)
+		{
+			OutWhy += FString::Printf(TEXT(" (on its way out, %.0f m to go, sure of %.0f m at %.0f km/h; this train there in %.1f s at the soonest)"), Leave / 100.f,
+				GetSureTravel(Other) / 100.f, Other.Speed * 0.036f, GetEarliestArrival(Self, At));
+		}
 		return false;
 	}
 	return true;
@@ -840,19 +892,44 @@ const FATTrafficTrain* AATTrafficSubsystem::FindVehicleWithin(const FATTrafficTr
 
 bool AATTrafficSubsystem::IsLeaderThrough(const FATTrafficTrain& State, const FATTrafficTrain& Other, float GroupEnd) const
 {
-	if (!Other.bManaged || Other.Speed < JunctionFollowSpeed || Other.LastAuthorityDistance < 0.f || GetRouteOrder(State, Other) <= 0)
+	if (!Other.bManaged || Other.Speed < StandingSpeed || GetRouteOrder(State, Other) <= 0)
 	{
 		return false;
 	}
-	for (const FATVehicleSpot& Vehicle : Other.Vehicles)
+	const float Gap = GetGapToVehicles(State.Train.Get(), State, Other);
+	if (Gap < 0.f || Gap + GetSureTravel(Other) < GroupEnd + GetStopDistance())
 	{
-		if (!State.RouteIndexOf.Contains(Vehicle.Track))
+		return false;
+	}
+	// Still coming onto this route from another track: out of the switch it comes on by in time (Docs/Debugging.md,
+	// "3.4.0").
+	if (!Other.Vehicles.ContainsByPredicate([&State](const FATVehicleSpot& Vehicle) { return !State.RouteIndexOf.Contains(Vehicle.Track); }))
+	{
+		return true;
+	}
+	bool bComesOn = false;
+	for (int32 Step = 1; Step < State.Route.Num(); ++Step)
+	{
+		const FATRouteStep& Each = State.Route[Step];
+		const float Begin = Each.EndDistance - Each.Track->GetLength() - State.FrontAhead;
+		if (Begin > Gap + QueueCoverReach)
+		{
+			break;
+		}
+		const int32 Joint = GetJoint(State.Route[Step - 1].Exit);
+		if (Joint == INDEX_NONE || !Other.OccupiedJoints.Contains(Joint))
+		{
+			continue;
+		}
+		FResourceKey Key;
+		Key.Joint = Joint;
+		if (!ClearsInTime(State, Other, GetLeaveDistance(Other, Key), Begin - GetJointFoulDistance(Joint)))
 		{
 			return false;
 		}
+		bComesOn = true;
 	}
-	const float Gap = GetGapToVehicles(State.Train.Get(), State, Other);
-	return Gap >= 0.f && Gap + Other.LastAuthorityDistance >= GroupEnd + GetStopDistance();
+	return bComesOn;
 }
 
 float AATTrafficSubsystem::GetQueueStand(const FATTrafficTrain& State, const FATTrafficTrain& Leader) const
@@ -945,7 +1022,7 @@ const FATTrafficTrain* AATTrafficSubsystem::FindJunctionBlocker(const FATTraffic
 				return nullptr;
 			}
 		}
-		if (!InWay || !IsLeaderThrough(State, *InWay, GroupEnd))
+		if (!InWay || !(IsLeaderThrough(State, *InWay, GroupEnd) || LeavesWayInTime(State, *InWay, Reach)))
 		{
 			return InWay;
 		}
@@ -1062,14 +1139,161 @@ const FATTrafficTrain* AATTrafficSubsystem::FindPhysicalHold(const FATTrafficTra
 			// Queued behind a standing train inside the group: held only once it stands right behind it.
 			float StandAt = -1.f;
 			const FATTrafficTrain* Blocker = FindJunctionBlocker(State, GetGroupEnd(State, Step, JunctionAt), nullptr, &StandAt);
-			return Blocker || StandAt < 0.f || StandAt > Close ? Blocker : FindVehicleWithin(State, Close);
+			return Blocker || StandAt < 0.f || StandAt > Close ? Blocker : FindStandingWithin(State, Close);
 		}
 		if (JunctionAt < MAX_flt)
 		{
 			break;
 		}
 	}
-	return FindVehicleWithin(State, Close);
+	return FindStandingWithin(State, Close);
+}
+
+const FATTrafficTrain* AATTrafficSubsystem::FindStandingWithin(const FATTrafficTrain& State, float Until) const
+{
+	// A train ahead the same way that moves on holds nothing: the plan puts this one behind it, and the follow limit
+	// keeps the distance (Docs/Debugging.md, "3.4.0").
+	TArray<const FATTrafficTrain*> Skip;
+	for (int32 Leaders = 0; Leaders < JunctionFollowMost; ++Leaders)
+	{
+		const FATTrafficTrain* InWay = FindVehicleWithin(State, Until, &Skip);
+		if (!InWay || !InWay->bManaged || InWay->Speed < StandingSpeed || GetRouteOrder(State, *InWay) <= 0)
+		{
+			return InWay;
+		}
+		Skip.Add(InWay);
+	}
+	return FindVehicleWithin(State, Until, &Skip);
+}
+
+bool AATTrafficSubsystem::LeavesWayInTime(const FATTrafficTrain& State, const FATTrafficTrain& Other, float Until) const
+{
+	if (!Other.bManaged || Other.Speed < StandingSpeed || Other.Route.Num() == 0)
+	{
+		return false;
+	}
+	// Its front won't come onto this route within Until again: leaving it, not on its way on.
+	auto OnWay = [&State, Until](const AFGBuildableRailroadTrack* Track)
+	{
+		const int32* Step = State.RouteIndexOf.Find(Track);
+		return Step && State.Route[*Step].EndDistance - Track->GetLength() - State.FrontAhead <= Until;
+	};
+	for (int32 Index = 1; Index < Other.Route.Num(); ++Index)
+	{
+		if (OnWay(Other.Route[Index].Track))
+		{
+			return false;
+		}
+		if (Other.Route[Index].EndDistance - Other.FrontAhead > Until + Other.Length + QueueCoverReach)
+		{
+			break;
+		}
+	}
+	// What it still has to drive until its rear is off every track and switch zone of this route within Until.
+	float Clear = 0.f;
+	for (int32 Step = 0; Step < State.Route.Num(); ++Step)
+	{
+		const FATRouteStep& Each = State.Route[Step];
+		const float Begin = Each.EndDistance - Each.Track->GetLength() - State.FrontAhead;
+		if (Begin > Until)
+		{
+			break;
+		}
+		FResourceKey Key;
+		if (Other.Occupied.Contains(Each.Track))
+		{
+			Key.Track = Each.Track;
+			const float Leave = GetLeaveDistance(Other, Key);
+			if (Leave < 0.f)
+			{
+				return false;
+			}
+			Clear = FMath::Max(Clear, Leave);
+		}
+		const int32 Joint = Step > 0 ? GetJoint(State.Route[Step - 1].Exit) : INDEX_NONE;
+		if (Joint != INDEX_NONE && Other.OccupiedJoints.Contains(Joint))
+		{
+			Key = FResourceKey();
+			Key.Joint = Joint;
+			const float Leave = GetLeaveDistance(Other, Key);
+			if (Leave < 0.f)
+			{
+				return false;
+			}
+			Clear = FMath::Max(Clear, Leave);
+		}
+	}
+	return ClearsInTime(State, Other, Clear, GetGapToVehicles(State.Train.Get(), State, Other));
+}
+
+bool AATTrafficSubsystem::HasPassed(const FATTrafficTrain& Owner, const FResourceKey& Key) const
+{
+	const AFGTrain* Train = Owner.Train.Get();
+	if (!Train || !Owner.bManaged || Owner.Route.Num() == 0)
+	{
+		return false;
+	}
+	if (Key.Joint != INDEX_NONE ? HoldsJoint(Owner, Key.Joint) : Key.Crossing != INDEX_NONE ? HoldsCrossing(Owner, Key.Crossing) : HoldsTrack(Owner, Key.Track))
+	{
+		return false;
+	}
+	if (Key.Track)
+	{
+		return !Owner.RouteIndexOf.Contains(Key.Track);
+	}
+	for (const FATRouteStep& Step : Owner.Route)
+	{
+		if (Key.Joint != INDEX_NONE ? GetJoint(Step.Exit) == Key.Joint
+			: GetZones(Step.Track).ContainsByPredicate([&Key](const FATZone& Zone) { return Zone.Crossing == Key.Crossing; }))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool AATTrafficSubsystem::WaitsOn(const FATTrafficTrain& Waiter, const FATTrafficTrain& Target) const
+{
+	const FATTrafficTrain* Each = &Waiter;
+	for (int32 Hop = 0; Hop <= JunctionWaitChain && Each; ++Hop)
+	{
+		if (Each->BlockedBy == Target.Train)
+		{
+			return true;
+		}
+		Each = mTrains.Find(Each->BlockedBy);
+	}
+	return false;
+}
+
+void AATTrafficSubsystem::NoteHandovers(FATTrafficTrain& State, const TSet<int32>& WasOnJoints, const TSet<int32>& WasOnCrossings, double Now)
+{
+	if (State.Speed < StandingSpeed)
+	{
+		State.LastStoodAt = Now;
+	}
+	auto Note = [&](const TSet<int32>& WasOn, const TSet<int32>& IsOn, TMap<int32, FATLeft>& Left)
+	{
+		for (const int32 Resource : IsOn)
+		{
+			const FATLeft* Last = WasOn.Contains(Resource) ? nullptr : Left.Find(Resource);
+			if (Last && Last->Train != State.Train && Now - Last->At <= HandoverWindowSeconds)
+			{
+				mHandoverGaps.Add(static_cast<float>(Now - Last->At));
+				mHandoverSpeeds.Add(State.Speed);
+				mHandoverStood += State.LastStoodAt >= 0.0 && Now - State.LastStoodAt <= HandoverStoodSeconds ? 1 : 0;
+			}
+		}
+		for (const int32 Resource : WasOn)
+		{
+			if (!IsOn.Contains(Resource))
+			{
+				Left.Add(Resource, {State.Train, Now});
+			}
+		}
+	};
+	Note(WasOnJoints, State.OccupiedJoints, mJointLeft);
+	Note(WasOnCrossings, State.OccupiedCrossings, mCrossingLeft);
 }
 
 void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
@@ -1084,6 +1308,7 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 	const TSet<int32> HeldCrossings = State.ClaimedCrossings;
 	State.Claims.Reset();
 	State.FollowedTrains.Reset();
+	State.ClearMissedBy = nullptr;
 	State.BlockedBy = nullptr;
 	State.BlockedReason.Reset();
 	State.BlockedKey.Reset();
@@ -1095,8 +1320,10 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 	const float Heading = FMath::Max(State.Speed, GetRouteSpeed(State).Cruise);
 	const float Need = GetStoppingDistance(State, Heading) + State.Length + mSettings.LookaheadMetres * 100.f;
 	// Switches and crossing zones are given only within this [cm], so a fast train doesn't hold a junction long before it
-	// gets there and a train crossing or turning in can use the gap its plan found (Docs/Debugging.md, "3.1.0").
-	const float JunctionReach = GetStoppingDistance(State, Heading) + Heading * JunctionGrantSeconds + GetStopDistance();
+	// gets there and a train crossing or turning in can use the gap its plan found (Docs/Debugging.md, "3.1.0"); from the
+	// speed it can reach soon, so a train getting going doesn't hold the junctions it reaches only much later ("3.4.0").
+	const float Reachable = FMath::Min(Heading, State.Speed + GetAcceleration(State, 1.f) * JunctionReachSeconds);
+	const float JunctionReach = GetStoppingDistance(State, Reachable) + Reachable * JunctionGrantSeconds + GetStopDistance();
 	auto TrackEnter = [&State](const AFGBuildableRailroadTrack* Track) { const double* Enter = State.PlanTrackEnter.Find(Track); return Enter ? *Enter : OpenTime; };
 	auto JointEnter = [&State](int32 Joint) { const double* Enter = State.PlanJointEnter.Find(Joint); return Enter ? *Enter : OpenTime; };
 	auto CrossingEnter = [&State](int32 Crossing) { const double* Enter = State.PlanCrossingEnter.Find(Crossing); return Enter ? *Enter : OpenTime; };
@@ -1188,7 +1415,7 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 			{
 				FResourceKey Key;
 				Key.Track = Each.Track;
-				if (!CanEnter(State, Key, Step, TrackEnter(Each.Track), HeldTracks.Contains(Each.Track), Step <= Commit, nullptr, Each.Exit, Now, OutBlocker, OutWhy, false))
+				if (!CanEnter(State, Key, Step, Begin, TrackEnter(Each.Track), HeldTracks.Contains(Each.Track), Step <= Commit, nullptr, Each.Exit, Now, OutBlocker, OutWhy, false))
 				{
 					OutWhy = FString::Printf(TEXT("%s in the same junction group: %s"), *ResourceName(Each.Track, INDEX_NONE), *OutWhy);
 					return false;
@@ -1200,7 +1427,7 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 			{
 				FResourceKey Key;
 				Key.Joint = Joint;
-				if (!CanEnter(State, Key, Step, JointEnter(Joint), HeldJoints.Contains(Joint), Step <= Commit, Entry, Each.Exit, Now, OutBlocker, OutWhy, false))
+				if (!CanEnter(State, Key, Step, Begin - GetJointFoulDistance(Joint), JointEnter(Joint), HeldJoints.Contains(Joint), Step <= Commit, Entry, Each.Exit, Now, OutBlocker, OutWhy, false))
 				{
 					OutWhy = FString::Printf(TEXT("the switch before %s in the same junction group: %s"), *ResourceName(Each.Track, INDEX_NONE), *OutWhy);
 					return false;
@@ -1217,7 +1444,7 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 				}
 				FResourceKey Key;
 				Key.Crossing = Zone.Crossing;
-				if (!CanEnter(State, Key, Step, CrossingEnter(Zone.Crossing), HeldCrossings.Contains(Zone.Crossing), Step <= Commit, nullptr, Each.Exit, Now, OutBlocker, OutWhy, false))
+				if (!CanEnter(State, Key, Step, Begin + ZoneFrom, CrossingEnter(Zone.Crossing), HeldCrossings.Contains(Zone.Crossing), Step <= Commit, nullptr, Each.Exit, Now, OutBlocker, OutWhy, false))
 				{
 					OutWhy = FString::Printf(TEXT("%s in the same junction group: %s"), *ResourceName(nullptr, INDEX_NONE, Zone.Crossing), *OutWhy);
 					return false;
@@ -1259,7 +1486,7 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 			{
 				break;
 			}
-			if (!CanEnter(State, Key, Index, JointEnter(Joint), HeldJoints.Contains(Joint), Index <= Commit, Entry, Step.Exit, Now, Blocker, Why, JointAt >= GroupTo)
+			if (!CanEnter(State, Key, Index, JointAt, JointEnter(Joint), HeldJoints.Contains(Joint), Index <= Commit, Entry, Step.Exit, Now, Blocker, Why, JointAt >= GroupTo)
 				|| (Index > Commit && !GroupClear(Index, JointAt, Blocker, Why)))
 			{
 				Where = FString::Printf(TEXT("the switch before %s"), *ResourceName(Step.Track, INDEX_NONE));
@@ -1270,7 +1497,7 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 		{
 			FResourceKey Key;
 			Key.Track = Step.Track;
-			if (!CanEnter(State, Key, Index, TrackEnter(Step.Track), HeldTracks.Contains(Step.Track), Index <= Commit, nullptr, Step.Exit, Now, Blocker, Why, Begin >= GroupTo))
+			if (!CanEnter(State, Key, Index, Begin, TrackEnter(Step.Track), HeldTracks.Contains(Step.Track), Index <= Commit, nullptr, Step.Exit, Now, Blocker, Why, Begin >= GroupTo))
 			{
 				Where = ResourceName(Step.Track, INDEX_NONE);
 				bBlocked = true;
@@ -1321,7 +1548,7 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 				}
 				FResourceKey Key;
 				Key.Crossing = Zone.Value;
-				if (!CanEnter(State, Key, Index, CrossingEnter(Zone.Value), HeldCrossings.Contains(Zone.Value), Index <= Commit, nullptr, Step.Exit, Now, Blocker, Why, Zone.Key >= GroupTo)
+				if (!CanEnter(State, Key, Index, Zone.Key, CrossingEnter(Zone.Value), HeldCrossings.Contains(Zone.Value), Index <= Commit, nullptr, Step.Exit, Now, Blocker, Why, Zone.Key >= GroupTo)
 					|| (Index > Commit && Zone.Key > 0.f && !GroupClear(Index, Zone.Key, Blocker, Why)))
 				{
 					Where = ResourceName(nullptr, INDEX_NONE, Zone.Value);
@@ -1408,6 +1635,17 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 	}
 	UpdateAuthority(State);
 	UpdateFollowLeaders(State);
+	// Past stopping short of a resource a train given way to in time won't be out of in time after all: it passes through
+	// rather than run into it (Docs/Debugging.md, "3.4.0").
+	if (const FATTrafficTrain* Missed = mTrains.Find(State.ClearMissedBy))
+	{
+		++mClearMisses;
+		UE_LOG(LogAutoTrains, Warning, TEXT("traffic: CLEAR IN TIME MISSED: %s (%.0f km/h) can't stop short of where %s (%.0f km/h, sure of %.0f m) is still on its way out, later than it was sure to be; it passes through"),
+			*NameOf(State.Train.Get()), State.Speed * 0.036f, *NameOf(Missed->Train.Get()), Missed->Speed * 0.036f, GetSureTravel(*Missed) / 100.f);
+		TArray<const FATTrafficTrain*> Chain;
+		Chain.Add(&State);
+		GhostThrough(Chain, 0.0, false);
+	}
 	// The train it waits for, named here once for the log, the reports and other mods. Held up with none named: the
 	// train it stands close behind that stands for good, else the first train standing in its way ahead.
 	TWeakObjectPtr<AFGTrain> HeldBehind;
@@ -1833,6 +2071,12 @@ void AATTrafficSubsystem::StartPlanCycle(double Now, float DeltaSeconds, bool bW
 		{
 			UE_LOG(LogAutoTrains, Verbose, TEXT("planner: %s is held where it stands by %s: planned as standing until it isn't"), *NameOf(State.Train.Get()),
 				*NameOf(Hold->Train.Get()));
+			State.HeldInPlaceSince = Now;
+		}
+		else if (!Hold && State.bHeldInPlace && State.HeldInPlaceSince >= 0.0)
+		{
+			mHeldSpells.Add(static_cast<float>(Now - State.HeldInPlaceSince));
+			State.HeldInPlaceSince = -1.0;
 		}
 		State.bHeldInPlace = Hold != nullptr;
 		State.HeldInPlaceBy = Hold ? Hold->Train : nullptr;
@@ -2648,6 +2892,18 @@ void AATTrafficSubsystem::UpdatePlannedTraffic(float DeltaSeconds)
 			HeldNow += Pair.Value.bHeldInPlace ? 1 : 0;
 		}
 		UE_LOG(LogAutoTrains, Log, TEXT("planner: %d trains held where they stand now"), HeldNow);
+		// Junction flow (Docs/Debugging.md, "3.4.0").
+		auto Quantile = [](TArray<float>& Values, float Share) { return Values.Num() > 0 ? Values[FMath::Min(FMath::FloorToInt(Values.Num() * Share), Values.Num() - 1)] : 0.f; };
+		mHandoverGaps.Sort();
+		mHandoverSpeeds.Sort();
+		mHeldSpells.Sort();
+		UE_LOG(LogAutoTrains, Log, TEXT("planner: junction flow, last %.0f s: %d handovers (a train onto a switch or crossing zone another left within %.0f s): gap median %.1f s, p90 %.1f s; speed onto it median %.0f km/h, %d of them had stood within %.0f s; %d held-in-place spells ended, median %.1f s, p90 %.1f s; %d bookings passed over as their trains had passed; inside junction groups %d refusals keeping the plan's order, %d orders given up for a train waiting on this one; %d grants past a train clearing in time, %d CLEAR IN TIME MISSED"),
+			PlanSummarySeconds, mHandoverGaps.Num(), HandoverWindowSeconds, Quantile(mHandoverGaps, 0.5f), Quantile(mHandoverGaps, 0.9f), Quantile(mHandoverSpeeds, 0.5f) * 0.036f, mHandoverStood,
+			HandoverStoodSeconds, mHeldSpells.Num(), Quantile(mHeldSpells, 0.5f), Quantile(mHeldSpells, 0.9f), mPassedBookings, mGroupOrderWaits, mGroupOrderYields, mClearInTimeGrants, mClearMisses);
+		mHandoverGaps.Reset();
+		mHandoverSpeeds.Reset();
+		mHeldSpells.Reset();
+		mHandoverStood = mPassedBookings = mGroupOrderWaits = mGroupOrderYields = mClearInTimeGrants = mClearMisses = 0;
 		UE_LOG(LogAutoTrains, Log, TEXT("planner: last %.0f s: %d trains (%d driving), %d bookings now, %.2f ms per update; %d cycles, %.1f ms each on a worker, %d updates waited for one, %d trains moved up after a failed plan; %d plans, %d with a wait, %d failed, %d failed plans naming no train (%d out of room), %d too close to a new stop to stop, %d with no stop off the routes of the trains they wait for in reach, %d on the route of a train going elsewhere, %d committed conflicts, %d reroutes, %d departures predicted"),
 			PlanSummarySeconds, mStateOf.Num(), Driving.Num(), Bookings, mPlanUpdates > 0 ? mPlanSeconds * 1000.0 / mPlanUpdates : 0.0, mCycles,
 			mCycles > 0 ? mCycleMilliseconds / mCycles : 0.0, mCyclesLate, mPlanReorders, mPlans, mPlanWaits, mPlanFailures, mPlanUnnamed, mPlanOutOfRoom, mPlanTooClose, mPlanStoodInWay, mPlanStoodOnRoute, mPlanCommitted,

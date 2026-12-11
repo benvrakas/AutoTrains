@@ -59,6 +59,11 @@ private:
 	// Returns all trains, sorted by name, as numbered by /at list.
 	TArray<AFGTrain*> GetSortedTrains() const;
 
+	// Points telemetry at a new CSV file, queues its consist and header lines and deletes the oldest telemetry files
+	// over the folder budget.
+	void StartTelemetryFile();
+	void PruneTelemetry() const;
+
 	// Appends one telemetry row per train.
 	void SampleTelemetry(float SampleSeconds);
 	void FlushTelemetry();

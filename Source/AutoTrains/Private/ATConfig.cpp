@@ -150,7 +150,7 @@ UATConfig::UATConfig()
 		LOCTEXT("HillHelpTip", "A train that has slowed down on a climb too steep for its locomotives to get going again gets extra traction, up to four times its own, until it is moving and the slope under it is one it can manage. Trains are planned not to wait on such climbs; this is for when one has to anyway."),
 		Defaults.bHillHelp);
 	AddBool(DetailedLogKey, TEXT("DetailedLog"), LOCTEXT("DetailedLog", "Detailed log"),
-		LOCTEXT("DetailedLogTip", "Writes much more to FactoryGame.log: what each train waits for, its station stays and next legs, how it speeds up and brakes, and every plan that finds no way. Also records every train's speed and control 5 times a second to a CSV file in FactoryGame/Saved/AutoTrains. Turn it on to report a problem."),
+		LOCTEXT("DetailedLogTip", "Writes much more to FactoryGame.log: what each train waits for, its station stays and next legs, how it speeds up and brakes, and every plan that finds no way. Also records every train's speed and control 5 times a second to CSV files in FactoryGame/Saved/AutoTrains (the newest 2 GB are kept). Turn it on to report a problem."),
 		Defaults.bDetailedLog);
 
 	for (const FNumberSetting& Setting : GetNumberSettings())

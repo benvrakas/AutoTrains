@@ -45,7 +45,10 @@ The game log is `%LOCALAPPDATA%\FactoryGame\Saved\Logs\FactoryGame.log`. Filter 
 
 The Detailed log setting (before 1.3.10 `/at log on`) writes `%LOCALAPPDATA%\FactoryGame\Saved\AutoTrains\telemetry-<time>.csv`: one `# consist` line per
 train (name, then its object name), then a row per train every 0.2 s (`train` with commas made spaces, `train_id`
-the AFGTrain object name, unique where names repeat):
+the AFGTrain object name, unique where names repeat). A file that reaches 256 MB is closed and a new one starts
+with its own `# consist` lines and header; `time_s` and `odometer_m` carry on across files. The oldest
+`telemetry-*.csv` are deleted to keep the folder under 2 GB. `faults.log` moves to `faults-old.log` at 16 MB.
+
 
 - `speed_kmh`; `game_target_kmh`, the speed the game's driver wanted; `final_target_kmh`, after this mod's control
 - `accel_ms2`, from the speed change between samples

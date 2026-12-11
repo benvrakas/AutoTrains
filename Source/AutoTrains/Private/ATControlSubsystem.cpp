@@ -11,6 +11,7 @@
 #include "FGRailroadTrackConnectionComponent.h"
 #include "FGRailroadVehicle.h"
 #include "FGTrain.h"
+#include "HAL/FileManager.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -20,6 +21,15 @@ namespace
 {
 	constexpr float CmPerSecondToKmh = 0.036f;
 	constexpr float TelemetryInterval = 0.2f;
+	// A telemetry file is closed and a new one started past this size; the oldest telemetry files are deleted while
+	// all of them together are over the folder budget. [bytes]
+	constexpr int64 TelemetryFileBytes = 256ll * 1024 * 1024;
+	constexpr int64 TelemetryFolderBytes = 2048ll * 1024 * 1024;
+
+	FString GetTelemetryDir()
+	{
+		return FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("AutoTrains"));
+	}
 
 	template <typename TEnum>
 	FString EnumName(TEnum Value)
@@ -234,7 +244,6 @@ FString AATControlSubsystem::SetTelemetry(bool bOn)
 		return FString::Printf(TEXT("telemetry saved to %s"), *mTelemetryPath);
 	}
 
-	mTelemetryPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("AutoTrains") / FString::Printf(TEXT("telemetry-%s.csv"), *FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S"))));
 	mLogTime = 0.f;
 	mSampleTimer = 0.f;
 	mFlushTimer = 2.f;
@@ -242,15 +251,7 @@ FString AATControlSubsystem::SetTelemetry(bool bOn)
 	mHookSeconds = 0.0;
 	mHookCalls = 0;
 	mPendingRows.Reset();
-	for (AFGTrain* Train : GetSortedTrains())
-	{
-		const FTrainConsist& Consist = Train->mConsistData;
-		mPendingRows.Add(FString::Printf(TEXT("# consist,%s,%s,length_m=%.1f,mass_t=%.1f,max_speed_kmh=%.0f,tractive_kN=%.1f,air_brake_kN=%.1f,dynamic_brake_kN=%.1f,brake_decel_ms2=%.3f,brake_distance_m=%.0f"),
-			*Train->GetTrainName().ToString().Replace(TEXT(","), TEXT(" ")), *Train->GetName(), Consist.Length / 100.f, Consist.Mass / 1000.f, Consist.MaxSpeed * CmPerSecondToKmh,
-			Consist.MaxTractiveEffort / 100000.f, Consist.MaxAirBrakingEffort / 100000.f, Consist.MaxDynamicBrakingEffort / 100000.f,
-			Consist.MaxBrakeDeceleration / 100.f, Consist.MaxBrakeDistance / 100.f));
-	}
-	mPendingRows.Add(TEXT("time_s,train,train_id,self_driving,status,speed_kmh,game_target_kmh,final_target_kmh,accel_ms2,odometer_m,goal_distance_m,restrictive_aspect,restrictive_distance_m,next_signal_aspect,next_signal_distance_m,front_track,front_offset_m,rear_track,rear_offset_m,docking,error,traffic_managed,authority_m,claims,waiting_s,blocked_by,full_brake,catch_armed,plan_brake_ms2,throttle,tractive_kN,brake_kN,resistive_kN,gradient_kN,mass_t"));
+	StartTelemetryFile();
 	FlushTelemetry();
 	UE_LOG(LogAutoTrains, Log, TEXT("Telemetry started: %s"), *mTelemetryPath);
 	return FString::Printf(TEXT("writing telemetry to %s"), *mTelemetryPath);
@@ -375,6 +376,51 @@ void AATControlSubsystem::SampleTelemetry(float SampleSeconds)
 	}
 }
 
+void AATControlSubsystem::StartTelemetryFile()
+{
+	mTelemetryPath = GetTelemetryDir() / FString::Printf(TEXT("telemetry-%s.csv"), *FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S")));
+	for (AFGTrain* Train : GetSortedTrains())
+	{
+		const FTrainConsist& Consist = Train->mConsistData;
+		mPendingRows.Add(FString::Printf(TEXT("# consist,%s,%s,length_m=%.1f,mass_t=%.1f,max_speed_kmh=%.0f,tractive_kN=%.1f,air_brake_kN=%.1f,dynamic_brake_kN=%.1f,brake_decel_ms2=%.3f,brake_distance_m=%.0f"),
+			*Train->GetTrainName().ToString().Replace(TEXT(","), TEXT(" ")), *Train->GetName(), Consist.Length / 100.f, Consist.Mass / 1000.f, Consist.MaxSpeed * CmPerSecondToKmh,
+			Consist.MaxTractiveEffort / 100000.f, Consist.MaxAirBrakingEffort / 100000.f, Consist.MaxDynamicBrakingEffort / 100000.f,
+			Consist.MaxBrakeDeceleration / 100.f, Consist.MaxBrakeDistance / 100.f));
+	}
+	mPendingRows.Add(TEXT("time_s,train,train_id,self_driving,status,speed_kmh,game_target_kmh,final_target_kmh,accel_ms2,odometer_m,goal_distance_m,restrictive_aspect,restrictive_distance_m,next_signal_aspect,next_signal_distance_m,front_track,front_offset_m,rear_track,rear_offset_m,docking,error,traffic_managed,authority_m,claims,waiting_s,blocked_by,full_brake,catch_armed,plan_brake_ms2,throttle,tractive_kN,brake_kN,resistive_kN,gradient_kN,mass_t"));
+	PruneTelemetry();
+}
+
+void AATControlSubsystem::PruneTelemetry() const
+{
+	TArray<FString> Names;
+	IFileManager::Get().FindFiles(Names, *(GetTelemetryDir() / TEXT("telemetry-*.csv")), true, false);
+	// Newest first: the names hold the start time.
+	Names.Sort([](const FString& A, const FString& B) { return A > B; });
+	int64 Kept = 0;
+	for (const FString& Name : Names)
+	{
+		const FString Path = GetTelemetryDir() / Name;
+		if (Path == mTelemetryPath)
+		{
+			continue;
+		}
+		const int64 Size = FMath::Max<int64>(IFileManager::Get().FileSize(*Path), 0);
+		if (Kept + Size + TelemetryFileBytes <= TelemetryFolderBytes)
+		{
+			Kept += Size;
+		}
+		else if (IFileManager::Get().Delete(*Path))
+		{
+			UE_LOG(LogAutoTrains, Log, TEXT("Telemetry: deleted %s (%.0f MB) to stay under %.0f MB"), *Name, Size / 1048576.0, TelemetryFolderBytes / 1048576.0);
+		}
+		else
+		{
+			UE_LOG(LogAutoTrains, Warning, TEXT("Telemetry: could not delete %s"), *Path);
+		}
+	}
+}
+
 void AATControlSubsystem::FlushTelemetry()
 {
 	if (mPendingRows.Num() == 0 || mTelemetryPath.IsEmpty())
@@ -387,4 +433,11 @@ void AATControlSubsystem::FlushTelemetry()
 		UE_LOG(LogAutoTrains, Error, TEXT("Could not write telemetry to %s"), *mTelemetryPath);
 	}
 	mPendingRows.Reset();
+	if (mLogging && IFileManager::Get().FileSize(*mTelemetryPath) >= TelemetryFileBytes)
+	{
+		const FString Finished = mTelemetryPath;
+		StartTelemetryFile();
+		FlushTelemetry();
+		UE_LOG(LogAutoTrains, Log, TEXT("Telemetry: %s is full, continuing in %s"), *Finished, *mTelemetryPath);
+	}
 }

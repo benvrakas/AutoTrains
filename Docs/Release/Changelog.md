@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.4.1 (beta)
+
+- **Detailed log no longer fills the disk.** The telemetry CSV it writes was one file per session with no limit, and a
+  big network wrote 10-30 GB a day. It now starts a new file every 256 MB and deletes the oldest telemetry files to
+  keep the folder under 2 GB, so the newest hours are always there to report. `faults.log` moves to `faults-old.log`
+  once it reaches 16 MB.
+
 ## 3.4.0 (beta)
 
 - **Trains take gaps at junctions.** A train no longer waits for the train in front of it to be completely off a switch

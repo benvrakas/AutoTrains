@@ -19,6 +19,7 @@
 #include "FGRailroadTrackConnectionComponent.h"
 #include "FGRailroadVehicle.h"
 #include "FGTrain.h"
+#include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Subsystem/SubsystemActorManager.h"
@@ -141,6 +142,16 @@ namespace
 	void WriteFault(const FString& Fault)
 	{
 		const FString Path = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("AutoTrains") / TEXT("faults.log"));
+		// A full faults.log replaces faults-old.log, so the two together stay under twice this size. [bytes]
+		constexpr int64 FaultsFileBytes = 16ll * 1024 * 1024;
+		if (IFileManager::Get().FileSize(*Path) >= FaultsFileBytes)
+		{
+			const FString OldPath = FPaths::GetPath(Path) / TEXT("faults-old.log");
+			if (!IFileManager::Get().Move(*OldPath, *Path, true))
+			{
+				UE_LOG(LogAutoTrains, Warning, TEXT("Could not move the full %s to %s"), *Path, *OldPath);
+			}
+		}
 		if (!FFileHelper::SaveStringToFile(Fault, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM, &IFileManager::Get(), FILEWRITE_Append))
 		{
 			UE_LOG(LogAutoTrains, Error, TEXT("Could not write the fault to %s"), *Path);

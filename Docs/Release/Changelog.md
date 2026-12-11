@@ -1,5 +1,29 @@
 # Changelog
 
+## 3.4.0 (beta)
+
+- **Trains take gaps at junctions.** A train no longer waits for the train in front of it to be completely off a switch
+  or crossing. Once that train is leaving and is certain to be out before this one can get there, this one is let go,
+  so it starts rolling while the other is still clearing, like merging into traffic. "Certain" comes from what the
+  other train can't avoid (how far it is cleared to drive, and how hard the trains ahead of it could possibly brake),
+  never from predictions. If that ever fails while the train can still stop, it stops; if it can't, it passes through and the log
+  gets a warning ("CLEAR IN TIME MISSED") to report.
+- **Queues start together.** A train standing behind a train that has just moved off is planned to follow it right
+  away, instead of waiting until the leader is 30 m away and the next planning round has come in. A train ahead
+  through a junction is followed in at any speed, also while its last cars are still coming on from the other track.
+- **The plan's order is kept inside junctions.** Two trains whose routes cross inside one junction (for example a
+  roundabout) now go in the order their plans have, instead of whichever was let in first taking the whole junction.
+- **Junctions aren't held long before they're needed.** A train starting from a stand is given the junctions ahead
+  from the speed it can actually reach soon, not from top speed, so it no longer keeps a junction a kilometre away
+  closed while it gets going.
+- **Passed reservations are let go at once.** A train's reservation of a switch or track counts only until its last
+  car is past, not until the next planning round.
+- **Fewer trains passed through by mistake.** A train held where it stands (it has no plan while it is held) was passed
+  through a train crossing in front of it after 5 seconds of an ordinary wait. It now waits; the 5 seconds count from
+  when its plan has it go.
+- The log has a new line every minute, "junction flow", with how long switches and crossings stand empty between two
+  trains.
+
 ## 3.3.0 (beta)
 
 - **Push-pull lines run.** Trains with a locomotive at each end, sharing one track with dead-end stations at both ends,

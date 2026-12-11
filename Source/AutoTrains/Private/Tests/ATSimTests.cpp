@@ -277,6 +277,8 @@ namespace ATSim
 		TMap<int32, TPair<int32, double>> LeftAt;
 		TArray<float> HandoverGaps;
 		int32 HardStops = 0;
+		// The grant gives a junction a train is leaving in time (off: only once it is out, as before 3.4.0).
+		bool bClearInTime = true;
 		int32 ClearGrants = 0;
 		int32 ClearMisses = 0;
 		int32 Cycles = 0;
@@ -677,7 +679,7 @@ namespace ATSim
 		// ahead, by 1.5 s (bMargin) or at all, braking no harder than evenly to a stop where it was let go to.
 		bool ClearsInTime(const FTrain& Self, const FTrain& Holder, float Clear, float At, bool bMargin) const
 		{
-			if (Holder.Phase != EPhase::Moving || Holder.Speed < 100.f || At <= 0.f || Holder.LastLimit < Clear || Holder.LastLimit <= 0.f)
+			if (!bClearInTime || Holder.Phase != EPhase::Moving || Holder.Speed < 100.f || At <= 0.f || Holder.LastLimit < Clear || Holder.LastLimit <= 0.f)
 			{
 				return false;
 			}
@@ -1244,20 +1246,29 @@ namespace ATSim
 				// Where it must stop (waits, stands, the goal, bodies, switch zones), braked for; Target is only how far the plan
 				// has it by the end of this step.
 				float Limit = MAX_flt;
+				const TCHAR* LimitBy = TEXT("none");
+				auto LimitTo = [&Limit, &LimitBy](float Value, const TCHAR* By)
+				{
+					if (Value < Limit)
+					{
+						Limit = Value;
+						LimitBy = By;
+					}
+				};
 				// A wait still ahead (step -1, which is also INDEX_NONE, is where it stands now).
 				if (Train.PlanAt >= 0.0 && Train.Plan.bWaits && Train.Plan.WaitUntil > Now)
 				{
 					const float WaitAt = Train.Plan.WaitStep < 0 ? 0.f : EndOfStepAtPlan(Train, Train.Plan.WaitStep) - Train.Plan.WaitShort;
-					Limit = FMath::Min(Limit, WaitAt - Done);
+					LimitTo(WaitAt - Done, TEXT("its plan's wait"));
 				}
 				if (Train.PlanAt >= 0.0 && Train.Plan.bFailed)
 				{
 					const int32 PlanStart = Train.Route.Num() - Train.PlanRoute.Num();
 					const float Margin = Train.Route.IsValidIndex(PlanStart + Train.Plan.StandStep) ? Net.Graph->StopMarginOf[Train.Route[PlanStart + Train.Plan.StandStep]] : StopDistance;
 					const float StandAt = Train.Plan.StandStep < 0 ? 0.f : EndOfStepAtPlan(Train, Train.Plan.StandStep) - Margin;
-					Limit = FMath::Min(Limit, StandAt - Done);
+					LimitTo(StandAt - Done, TEXT("its failed plan's stand"));
 				}
-				Limit = FMath::Min(Limit, GoalDistance(Train));
+				LimitTo(GoalDistance(Train), TEXT("its goal"));
 				for (int32 Other = 0; Other < Trains.Num(); ++Other)
 				{
 					if (Other != Index)
@@ -1265,7 +1276,7 @@ namespace ATSim
 						const float Gap = GapAhead(Train, Trains[Other]);
 						if (Gap >= 0.f)
 						{
-							Limit = FMath::Min(Limit, Gap - StopDistance);
+							LimitTo(Gap - StopDistance, TEXT("a body ahead"));
 						}
 					}
 				}
@@ -1276,7 +1287,7 @@ namespace ATSim
 				const float Gate = JunctionLimit(Index, Reach);
 				if (Gate >= 0.f)
 				{
-					Limit = FMath::Min(Limit, Gate - 100.f);
+					LimitTo(Gate - 100.f, TEXT("a junction it isn't given"));
 				}
 				Train.LastLimit = FMath::Max(Limit, 0.f);
 				// Braking: the speed from which the train still stops within Limit after this step (v dt + v^2 / 2b <= Limit).
@@ -1284,7 +1295,10 @@ namespace ATSim
 				// Stopping harder than its brakes can: a grant taken back too late.
 				if (Train.Speed - StopSpeed > Train.Brake * Dt * 1.5f)
 				{
-					++HardStops;
+					if (HardStops++ < 30)
+					{
+						Log(FString::Printf(TEXT("HARD STOP %s at %.1f m/s, %.1f m to stop for %s"), *Train.Name, Train.Speed / 100.f, Limit / 100.f, LimitBy));
+					}
 				}
 				const float Max = FMath::Min3(Train.Speed + Train.Accel * Dt, Train.Cruise, StopSpeed) * Dt;
 				const float Move = FMath::Clamp(FMath::Min(Limit, Target), 0.f, Max);

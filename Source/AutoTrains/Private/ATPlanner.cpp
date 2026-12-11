@@ -1226,22 +1226,22 @@ bool AATTrafficSubsystem::LeavesWayInTime(const FATTrafficTrain& State, const FA
 	return ClearsInTime(State, Other, Clear, GetGapToVehicles(State.Train.Get(), State, Other));
 }
 
-bool AATTrafficSubsystem::HasPassed(const FATTrafficTrain& Owner, const FResourceKey& Key) const
+bool AATTrafficSubsystem::HasPassed(const FATTrafficTrain& Booker, const FResourceKey& Key) const
 {
-	const AFGTrain* Train = Owner.Train.Get();
-	if (!Train || !Owner.bManaged || Owner.Route.Num() == 0)
+	const AFGTrain* Train = Booker.Train.Get();
+	if (!Train || !Booker.bManaged || Booker.Route.Num() == 0)
 	{
 		return false;
 	}
-	if (Key.Joint != INDEX_NONE ? HoldsJoint(Owner, Key.Joint) : Key.Crossing != INDEX_NONE ? HoldsCrossing(Owner, Key.Crossing) : HoldsTrack(Owner, Key.Track))
+	if (Key.Joint != INDEX_NONE ? HoldsJoint(Booker, Key.Joint) : Key.Crossing != INDEX_NONE ? HoldsCrossing(Booker, Key.Crossing) : HoldsTrack(Booker, Key.Track))
 	{
 		return false;
 	}
 	if (Key.Track)
 	{
-		return !Owner.RouteIndexOf.Contains(Key.Track);
+		return !Booker.RouteIndexOf.Contains(Key.Track);
 	}
-	for (const FATRouteStep& Step : Owner.Route)
+	for (const FATRouteStep& Step : Booker.Route)
 	{
 		if (Key.Joint != INDEX_NONE ? GetJoint(Step.Exit) == Key.Joint
 			: GetZones(Step.Track).ContainsByPredicate([&Key](const FATZone& Zone) { return Zone.Crossing == Key.Crossing; }))

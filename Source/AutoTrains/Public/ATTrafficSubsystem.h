@@ -825,9 +825,9 @@ private:
 	// Whether Other, with a vehicle on State's route up to Until [cm from the front], is leaving that stretch for good and
 	// clears it in time (ClearsInTime) before State's front reaches its nearest vehicle.
 	bool LeavesWayInTime(const FATTrafficTrain& State, const FATTrafficTrain& Other, float Until) const;
-	// Whether a booking of Owner on Key no longer counts: Owner is driven, not docked, doesn't hold Key and Key isn't on
+	// Whether a booking of Booker on Key no longer counts: Booker is driven, not docked, doesn't hold Key and Key isn't on
 	// its route ahead any more.
-	bool HasPassed(const FATTrafficTrain& Owner, const FResourceKey& Key) const;
+	bool HasPassed(const FATTrafficTrain& Booker, const FResourceKey& Key) const;
 	// Whether Waiter waits for Target, directly or through up to JunctionWaitChain trains each waiting for the next.
 	bool WaitsOn(const FATTrafficTrain& Waiter, const FATTrafficTrain& Target) const;
 	// Counts the switches and crossing zones State has just come onto that another train left a moment before, and notes

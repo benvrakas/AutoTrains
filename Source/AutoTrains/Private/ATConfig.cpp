@@ -96,7 +96,7 @@ namespace
 		UClass* Loaded = LoadClass<UConfigProperty>(nullptr, *Path);
 		if (!Loaded || !Loaded->IsChildOf(NativeClass))
 		{
-			UE_LOG(LogAutoTrains, Warning, TEXT("Config: SML editor class %s not found; that setting won't be editable in the Mods menu"), *Path);
+			AT_LOG(Warning, TEXT("Config: SML editor class %s not found; that setting won't be editable in the Mods menu"), *Path);
 			return nullptr;
 		}
 		return Loaded;
@@ -223,7 +223,7 @@ void UATConfig::UseSMLEditorClasses()
 		NewRoot->SectionProperties.Add(Pair.Key, Old);
 	}
 	Defaults->RootSection = NewRoot;
-	UE_LOG(LogAutoTrains, Log, TEXT("Config: %d of %d settings use SML's editor widgets"), Converted, OldRoot->SectionProperties.Num());
+	AT_LOG(Display, TEXT("Config: %d of %d settings use SML's editor widgets"), Converted, OldRoot->SectionProperties.Num());
 }
 
 TArray<FString> UATConfig::DescribeForChat(const UObject* WorldContext)
@@ -263,7 +263,7 @@ bool UATConfig::Write(const UObject* WorldContext, const FString& Key, const FSt
 	if (!Root)
 	{
 		OutMessage = TEXT("Auto Trains' configuration isn't available on this machine.");
-		UE_LOG(LogAutoTrains, Warning, TEXT("Settings: write of %s failed: configuration not found"), *Key);
+		AT_LOG(Warning, TEXT("Settings: write of %s failed: configuration not found"), *Key);
 		return false;
 	}
 
@@ -332,7 +332,7 @@ bool UATConfig::Write(const UObject* WorldContext, const FString& Key, const FSt
 	else
 	{
 		OutMessage = FString::Printf(TEXT("%s can't be set from chat."), *Chosen);
-		UE_LOG(LogAutoTrains, Warning, TEXT("Settings: write of %s failed: property of an unexpected class"), *Chosen);
+		AT_LOG(Warning, TEXT("Settings: write of %s failed: property of an unexpected class"), *Chosen);
 		return false;
 	}
 	Property->MarkDirty();

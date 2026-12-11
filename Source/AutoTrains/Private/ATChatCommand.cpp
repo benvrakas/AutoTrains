@@ -141,7 +141,7 @@ namespace
 		AFGMapManager* Maps = World ? AFGMapManager::Get(World) : nullptr;
 		if (!Maps)
 		{
-			UE_LOG(LogAutoTrains, Warning, TEXT("/at where: no map manager, no marker"));
+			AT_LOG(Warning, TEXT("/at where: no map manager, no marker"));
 			return TEXT("(No map to mark it on.)");
 		}
 		const FString Prefix = MarkerPrefix(Player);
@@ -157,16 +157,16 @@ namespace
 		{
 			Marker.MarkerGUID = Existing;
 			Maps->Authority_UpdateMapMarker(Marker);
-			UE_LOG(LogAutoTrains, Log, TEXT("/at where: moved marker \"%s\" to %s"), *Marker.Name, *Metres(Place.Location));
+			AT_LOG(Log, TEXT("/at where: moved marker \"%s\" to %s"), *Marker.Name, *Metres(Place.Location));
 			return FString::Printf(TEXT("Moved your marker \"%s\" there; it shows on the compass. /at where clear removes it."), *Marker.Name);
 		}
 		FMapMarker Added;
 		if (!Maps->CanAddNewMapMarker() || !Maps->AddNewMapMarker(Marker, Added))
 		{
-			UE_LOG(LogAutoTrains, Warning, TEXT("/at where: the game refused marker \"%s\" (%d markers)"), *Marker.Name, Maps->GetNumMapMarkers());
+			AT_LOG(Warning, TEXT("/at where: the game refused marker \"%s\" (%d markers)"), *Marker.Name, Maps->GetNumMapMarkers());
 			return TEXT("(The map has no room for another marker.)");
 		}
-		UE_LOG(LogAutoTrains, Log, TEXT("/at where: added marker \"%s\" at %s, icon %d"), *Marker.Name, *Metres(Place.Location), Marker.IconID);
+		AT_LOG(Log, TEXT("/at where: added marker \"%s\" at %s, icon %d"), *Marker.Name, *Metres(Place.Location), Marker.IconID);
 		return FString::Printf(TEXT("Marked it as \"%s\"; it shows on the compass and map. /at where clear removes it."), *Marker.Name);
 	}
 }
@@ -216,10 +216,10 @@ EExecutionStatus AATChatCommand::ExecuteCommand_Implementation(UCommandSender* S
 	if (!Control)
 	{
 		Sender->SendChatMessage(TEXT("Auto Trains: control subsystem missing (only the host can use /at)."), FLinearColor::Red);
-		UE_LOG(LogAutoTrains, Warning, TEXT("/at: no control subsystem"));
+		AT_LOG(Warning, TEXT("/at: no control subsystem"));
 		return EExecutionStatus::UNCOMPLETED;
 	}
-	UE_LOG(LogAutoTrains, Log, TEXT("/at %s"), *FString::Join(Arguments, TEXT(" ")));
+	AT_LOG(Display, TEXT("/at %s"), *FString::Join(Arguments, TEXT(" ")));
 
 	const FString Verb = Arguments[0].ToLower();
 	const bool bReadOnly = Verb == TEXT("monitor") || Verb == TEXT("list") || Verb == TEXT("settings") || Verb == TEXT("where") || (Verb == TEXT("traffic") && Arguments.Num() == 2 && Arguments[1].Equals(TEXT("status"), ESearchCase::IgnoreCase));
@@ -229,7 +229,7 @@ EExecutionStatus AATChatCommand::ExecuteCommand_Implementation(UCommandSender* S
 		const APlayerController* Player = Sender ? Sender->GetPlayer() : nullptr;
 		const APlayerState* State = Player ? Player->GetPlayerState<APlayerState>() : nullptr;
 		Sender->SendChatMessage(TEXT("Auto Trains: only the host or a server admin can use this /at command."), FLinearColor::Red);
-		UE_LOG(LogAutoTrains, Log, TEXT("/at %s refused: %s isn't the host or a server admin"), *Verb, State ? *State->GetPlayerName() : TEXT("the sender"));
+		AT_LOG(Display, TEXT("/at %s refused: %s isn't the host or a server admin"), *Verb, State ? *State->GetPlayerName() : TEXT("the sender"));
 		return EExecutionStatus::INSUFFICIENT_PERMISSIONS;
 	}
 	if (Verb == TEXT("settings"))
@@ -256,7 +256,7 @@ EExecutionStatus AATChatCommand::ExecuteCommand_Implementation(UCommandSender* S
 		}
 		FString Message;
 		const bool bOk = UATConfig::Write(this, Arguments[1], Arguments[2], Message);
-		UE_LOG(LogAutoTrains, Log, TEXT("Settings: /at set %s %s: %s"), *Arguments[1], *Arguments[2], *Message);
+		AT_LOG(Display, TEXT("Settings: /at set %s %s: %s"), *Arguments[1], *Arguments[2], *Message);
 		Sender->SendChatMessage(Message, bOk ? FLinearColor::White : FLinearColor::Red);
 		return bOk ? EExecutionStatus::COMPLETED : EExecutionStatus::BAD_ARGUMENTS;
 	}
@@ -393,7 +393,7 @@ EExecutionStatus AATChatCommand::RunWhere(UCommandSender* Sender, const TArray<F
 		if (Existing.IsValid())
 		{
 			Maps->Authority_RemoveMapMarkerByID(Existing);
-			UE_LOG(LogAutoTrains, Log, TEXT("/at where: removed marker \"%s\""), *Prefix);
+			AT_LOG(Log, TEXT("/at where: removed marker \"%s\""), *Prefix);
 		}
 		Sender->SendChatMessage(Existing.IsValid() ? TEXT("Removed your marker.") : TEXT("You have no /at where marker."));
 		return EExecutionStatus::COMPLETED;
@@ -433,7 +433,7 @@ EExecutionStatus AATChatCommand::RunWhere(UCommandSender* Sender, const TArray<F
 	}
 	Sender->SendChatMessage(Line);
 	Sender->SendChatMessage(MarkPlace(World, Player, Place));
-	UE_LOG(LogAutoTrains, Log, TEXT("/at where: %s from %s"), *Line, *Metres(Here));
+	AT_LOG(Log, TEXT("/at where: %s from %s"), *Line, *Metres(Here));
 	return EExecutionStatus::COMPLETED;
 }
 
@@ -480,11 +480,11 @@ EExecutionStatus AATChatCommand::RunTeleport(UCommandSender* Sender, const TArra
 	if (!Character->TeleportTo(Place.Location, Character->GetActorRotation()))
 	{
 		Sender->SendChatMessage(TEXT("No room to stand there. Try x y z a few metres to the side."), FLinearColor::Red);
-		UE_LOG(LogAutoTrains, Log, TEXT("/at tp: no room at %s"), *Metres(Place.Location));
+		AT_LOG(Log, TEXT("/at tp: no room at %s"), *Metres(Place.Location));
 		return EExecutionStatus::UNCOMPLETED;
 	}
 	mTeleportedFrom.Add(Player, Start);
 	Sender->SendChatMessage(FString::Printf(TEXT("Moved you to %s %s. Mind passing trains. /at tp back returns you."), *Place.Label, *Metres(Character->GetActorLocation())));
-	UE_LOG(LogAutoTrains, Log, TEXT("/at tp: %s moved from %s to %s %s"), *MarkerPrefix(Player), *Metres(Start), *Place.Label, *Metres(Character->GetActorLocation()));
+	AT_LOG(Log, TEXT("/at tp: %s moved from %s to %s %s"), *MarkerPrefix(Player), *Metres(Start), *Place.Label, *Metres(Character->GetActorLocation()));
 	return EExecutionStatus::COMPLETED;
 }

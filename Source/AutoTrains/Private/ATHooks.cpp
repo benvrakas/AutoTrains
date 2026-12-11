@@ -10,7 +10,7 @@
 void FATHooks::InstallHooks()
 {
 #if WITH_EDITOR
-	UE_LOG(LogAutoTrains, Log, TEXT("Editor build: hooks not installed"));
+	AT_LOG(Display, TEXT("Editor build: hooks not installed"));
 #else
 	static bool bInstalled = false;
 	if (bInstalled)
@@ -46,6 +46,6 @@ void FATHooks::InstallHooks()
 		}
 	});
 
-	UE_LOG(LogAutoTrains, Log, TEXT("Hooks installed"));
+	AT_LOG(Display, TEXT("Hooks installed"));
 #endif
 }

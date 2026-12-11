@@ -48,6 +48,10 @@ namespace
 	// that stood still at most HandoverStoodSeconds before came from a stand. [s]
 	constexpr double HandoverWindowSeconds = 60.0;
 	constexpr double HandoverStoodSeconds = 20.0;
+	// A CHECK FAILED or CROSSING line is logged again at most this often while it lasts, and forgotten this long after it
+	// was last logged. [s]
+	constexpr double ConflictRelogSeconds = 60.0;
+	constexpr double ConflictForgetSeconds = 600.0;
 	// Least time between two log lines about a stuck train's route searches that found nothing. [s]
 	constexpr double SearchNoneLogSeconds = 30.0;
 	// A driven-to goal counts as reached by a standing train whose front is no more than this short of its stop point. [cm]
@@ -341,7 +345,7 @@ float AATTrafficSubsystem::GetExpectedStay(const AFGTrain* Train, const AFGBuild
 		if (!mNoCargoLogged.Contains(FObjectKey(Station)))
 		{
 			mNoCargoLogged.Add(FObjectKey(Station));
-			UE_LOG(LogAutoTrains, Log, TEXT("planner: %s has no freight platforms; trains stay there only as long as seen, else not at all"), *StationName(Station));
+			AT_LOG(Log, TEXT("planner: %s has no freight platforms; trains stay there only as long as seen, else not at all"), *StationName(Station));
 		}
 		const float* Own = mDwell.Find(Key);
 		return Own ? *Own : 0.f;
@@ -428,13 +432,13 @@ void AATTrafficSubsystem::TrackNextStop(FATTrafficTrain& State, AFGTrain* Train,
 			&& State.LeftAt >= 0.0 && Now - State.LeftAt < 300.0;
 		if (bBack)
 		{
-			UE_LOG(LogAutoTrains, Warning, TEXT("traffic: STOP BACK: %s's next stop changed from %s (stop %d) back to %s (stop %d of %d), the station it left %.1f s ago; %.0f km/h, docking state %d, self-driving %s"),
+			AT_LOG(Warning, TEXT("traffic: STOP BACK: %s's next stop changed from %s (stop %d) back to %s (stop %d of %d), the station it left %.1f s ago; %.0f km/h, docking state %d, self-driving %s"),
 				*NameOf(Train), *StationName(State.SeenStopStation.Get()), State.SeenStop + 1, *StationName(Next), Current + 1, Stops.Num(), Now - State.LeftAt,
 				State.Speed * 0.036f, static_cast<int32>(Train->GetDockingState()), Train->IsSelfDrivingEnabled() ? TEXT("on") : TEXT("off"));
 		}
 		else if (State.SeenStop >= 0)
 		{
-			UE_LOG(LogAutoTrains, Verbose, TEXT("traffic: %s's next stop: %s (stop %d) -> %s (stop %d of %d)%s"), *NameOf(Train), *StationName(State.SeenStopStation.Get()),
+			AT_LOG(Verbose, TEXT("traffic: %s's next stop: %s (stop %d) -> %s (stop %d of %d)%s"), *NameOf(Train), *StationName(State.SeenStopStation.Get()),
 				State.SeenStop + 1, *StationName(Next), Current + 1, Stops.Num(), Train->IsDocked() ? TEXT(", docked") : TEXT(""));
 		}
 		State.SeenStop = Current;
@@ -459,7 +463,7 @@ void AATTrafficSubsystem::TrackNextStop(FATTrafficTrain& State, AFGTrain* Train,
 	else if (Now - State.PastDockSince >= 30.0 && !State.bPastDockLogged)
 	{
 		State.bPastDockLogged = true;
-		UE_LOG(LogAutoTrains, Warning, TEXT("traffic: PAST ITS DOCK: %s has stood 30 s %.1f m past its stop point at %s (stop %d of %d; it docks within %.1f m of the stop point); it left %s %.0f s ago"),
+		AT_LOG(Warning, TEXT("traffic: PAST ITS DOCK: %s has stood 30 s %.1f m past its stop point at %s (stop %d of %d; it docks within %.1f m of the stop point); it left %s %.0f s ago"),
 			*NameOf(Train), (TrainConstants::DOCK_STOP_OFFSET - Atc.NextRestrictiveSignalDistance) / 100.f, *StationName(Next), Current + 1, Stops.Num(),
 			TrainConstants::DOCK_DISTANCE / 100.f, *StationName(State.LeftStation.Get()), State.LeftAt >= 0.0 ? Now - State.LeftAt : -1.0);
 	}
@@ -499,7 +503,7 @@ void AATTrafficSubsystem::TrackDocking(FATTrafficTrain& State, AFGTrain* Train, 
 					mTransferStay = mTransferStay > 0.f ? mTransferStay + (Dwell - mTransferStay) * TransferStayRate : Dwell;
 				}
 			}
-			UE_LOG(LogAutoTrains, Verbose, TEXT("planner: %s left %s after %.1f s (expected %.1f s; %s, %s)"), *NameOf(Train), *StationName(Station), Dwell, Before,
+			AT_LOG(Verbose, TEXT("planner: %s left %s after %.1f s (expected %.1f s; %s, %s)"), *NameOf(Train), *StationName(Station), Dwell, Before,
 				bFully ? TEXT("fully load/unload") : TEXT("load/unload once"), State.DockTransfer > 0 ? TEXT("cargo moved") : State.DockTransfer == 0 ? TEXT("no cargo to move") : TEXT("cargo unknown"));
 		}
 		State.DockedAt = -1.0;
@@ -526,7 +530,7 @@ void AATTrafficSubsystem::TrackDocking(FATTrafficTrain& State, AFGTrain* Train, 
 			if (mPlatformSeconds < 0.f)
 			{
 				mPlatformSeconds = FMath::Max(Cargo->mTimeToCompleteLoad, Cargo->mTimeToCompleteUnload);
-				UE_LOG(LogAutoTrains, Log, TEXT("planner: freight platforms move cargo in %.1f s"), mPlatformSeconds);
+				AT_LOG(Log, TEXT("planner: freight platforms move cargo in %.1f s"), mPlatformSeconds);
 			}
 			const ETrainPlatformDockingStatus Status = Cargo->GetDockingStatus();
 			if (Status == ETrainPlatformDockingStatus::ETPDS_Loading || Status == ETrainPlatformDockingStatus::ETPDS_Unloading)
@@ -612,7 +616,7 @@ void AATTrafficSubsystem::PredictDeparture(FATTrafficTrain& State, double Now)
 	FindLeg(State, Next, Best, BestLength, bLead);
 	if (Best.Num() == 0)
 	{
-		UE_LOG(LogAutoTrains, Log, TEXT("planner: %s docked at %s: no path found to its next stop %s; it stays booked where it stands"), *NameOf(Train),
+		AT_LOG(Log, TEXT("planner: %s docked at %s: no path found to its next stop %s; it stays booked where it stands"), *NameOf(Train),
 			*StationName(Docked), *StationName(Next));
 		return;
 	}
@@ -621,7 +625,7 @@ void AATTrafficSubsystem::PredictDeparture(FATTrafficTrain& State, double Now)
 	State.PredictedStation = Next;
 	State.PredictedStop = NextStop;
 	++mPlanPredictions;
-	UE_LOG(LogAutoTrains, Verbose, TEXT("planner: %s docked at %s, expected to stay %.0f s; next leg to %s: %d tracks, %.0f m, leaving with %s"), *NameOf(Train),
+	AT_LOG(Verbose, TEXT("planner: %s docked at %s, expected to stay %.0f s; next leg to %s: %d tracks, %.0f m, leaving with %s"), *NameOf(Train),
 		*StationName(Docked), GetExpectedStay(Train, Docked, &State.DockRules, State.DockTransfer), *StationName(Next), State.PredictedRoute.Num(), BestLength / 100.f,
 		bLead ? TEXT("its lead locomotive") : TEXT("another locomotive (the other way)"));
 }
@@ -763,9 +767,11 @@ bool AATTrafficSubsystem::CanEnter(FATTrafficTrain& Self, const FResourceKey& Ke
 	}
 	// Nobody else stands there or holds it from its own grant, apart from a train followed the same way that has no
 	// vehicle there off this train's route: only one train at a time holds a resource, whatever the bookings say.
-	for (const TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
+	TArray<FATTrafficTrain*, TInlineAllocator<8>> Holders;
+	GetHolders(Key, Holders);
+	for (const FATTrafficTrain* Holder : Holders)
 	{
-		const FATTrafficTrain& Other = Pair.Value;
+		const FATTrafficTrain& Other = *Holder;
 		if (&Other == &Self)
 		{
 			continue;
@@ -870,11 +876,33 @@ const FATTrafficTrain* AATTrafficSubsystem::FindVehicleWithin(const FATTrafficTr
 			break;
 		}
 	}
+	TArray<const FATTrafficTrain*, TInlineAllocator<8>> OnTracks;
+	if (mHoldersValid)
+	{
+		for (const AFGBuildableRailroadTrack* Track : Tracks)
+		{
+			if (const FATHolders* Trains = mVehicleTrains.Find(Track))
+			{
+				for (const FATTrafficTrain* Each : *Trains)
+				{
+					OnTracks.AddUnique(Each);
+				}
+			}
+		}
+		OnTracks.Sort([](const FATTrafficTrain& A, const FATTrafficTrain& B) { return A.Order < B.Order; });
+	}
+	else
+	{
+		for (const TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
+		{
+			OnTracks.Add(&Pair.Value);
+		}
+	}
 	const FATTrafficTrain* Nearest = nullptr;
 	float Best = Until;
-	for (const TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
+	for (const FATTrafficTrain* Each : OnTracks)
 	{
-		const FATTrafficTrain& Other = Pair.Value;
+		const FATTrafficTrain& Other = *Each;
 		if (&Other == &State || (Skip && Skip->Contains(&Other))
 			|| !Other.Vehicles.ContainsByPredicate([&Tracks](const FATVehicleSpot& Vehicle) { return Tracks.Contains(Vehicle.Track); }))
 		{
@@ -1624,7 +1652,7 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 		{
 			if (State.BlockedKey != State.ClimbWaitKey)
 			{
-				UE_LOG(LogAutoTrains, Verbose, TEXT("traffic: %s waits before the climb at %s, %.0f m ahead, until its way up is clear (it %s)"), *NameOf(State.Train.Get()),
+				AT_LOG(Verbose, TEXT("traffic: %s waits before the climb at %s, %.0f m ahead, until its way up is clear (it %s)"), *NameOf(State.Train.Get()),
 					*ResourceName(State.Route[ClimbStart].Track, INDEX_NONE), Room / 100.f, *State.BlockedReason);
 				State.ClimbWaitKey = State.BlockedKey;
 			}
@@ -1640,7 +1668,7 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 	if (const FATTrafficTrain* Missed = mTrains.Find(State.ClearMissedBy))
 	{
 		++mClearMisses;
-		UE_LOG(LogAutoTrains, Warning, TEXT("traffic: CLEAR IN TIME MISSED: %s (%.0f km/h) can't stop short of where %s (%.0f km/h, sure of %.0f m) is still on its way out, later than it was sure to be; it passes through"),
+		AT_LOG(Warning, TEXT("traffic: CLEAR IN TIME MISSED: %s (%.0f km/h) can't stop short of where %s (%.0f km/h, sure of %.0f m) is still on its way out, later than it was sure to be; it passes through"),
 			*NameOf(State.Train.Get()), State.Speed * 0.036f, *NameOf(Missed->Train.Get()), Missed->Speed * 0.036f, GetSureTravel(*Missed) / 100.f);
 		TArray<const FATTrafficTrain*> Chain;
 		Chain.Add(&State);
@@ -2069,7 +2097,7 @@ void AATTrafficSubsystem::StartPlanCycle(double Now, float DeltaSeconds, bool bW
 		const FATTrafficTrain* Hold = Turn.Kind == 2 ? FindPhysicalHold(State) : nullptr;
 		if (Hold && !State.bHeldInPlace)
 		{
-			UE_LOG(LogAutoTrains, Verbose, TEXT("planner: %s is held where it stands by %s: planned as standing until it isn't"), *NameOf(State.Train.Get()),
+			AT_LOG(Verbose, TEXT("planner: %s is held where it stands by %s: planned as standing until it isn't"), *NameOf(State.Train.Get()),
 				*NameOf(Hold->Train.Get()));
 			State.HeldInPlaceSince = Now;
 		}
@@ -2311,7 +2339,7 @@ void AATTrafficSubsystem::ApplyPlanCycle()
 		Moved->LegStart = FMath::Min(Moved->LegStart, Passed->LegStart - 0.001);
 		Moved->MovedAheadOf.Add(Passed->Train);
 		++mPlanReorders;
-		UE_LOG(LogAutoTrains, Log, TEXT("planner: %s is planned before %s from now on: its plan found no way past %s's booking"), *NameOf(Moved->Train.Get()),
+		AT_LOG(Log, TEXT("planner: %s is planned before %s from now on: its plan found no way past %s's booking"), *NameOf(Moved->Train.Get()),
 			*NameOf(Passed->Train.Get()), *NameOf(Passed->Train.Get()));
 	}
 	for (int32 Slot = 0; Slot < Cycle->Trains.Num(); ++Slot)
@@ -2329,7 +2357,7 @@ void AATTrafficSubsystem::ApplyPlanCycle()
 					: !Result.bFailed ? FString()
 					: Result.BlockedAt != INDEX_NONE ? FString::Printf(TEXT("no way on past %s for %s"), *CycleResourceName(Graph, Result.BlockedAt), *NameOf(Cycle->Owners.IsValidIndex(Result.BlockedBy) ? Cycle->Owners[Result.BlockedBy].Get() : nullptr))
 					: FString(TEXT("no way to it"));
-				UE_LOG(LogAutoTrains, Verbose, TEXT("planner: leg check for %s to %s: %s"), *NameOf(State->Train.Get()), *StationName(Check->To.Get()),
+				AT_LOG(Verbose, TEXT("planner: leg check for %s to %s: %s"), *NameOf(State->Train.Get()), *StationName(Check->To.Get()),
 					Check->Reason.IsEmpty() ? *FString::Printf(TEXT("arrives in %.0f s"), Check->Arrival - Cycle->Now) : *Check->Reason);
 			}
 			continue;
@@ -2396,7 +2424,7 @@ void AATTrafficSubsystem::ApplyPlan(FATTrafficTrain& State, const FATSippCycle& 
 			Why += TEXT(", stopped at its state limit");
 		}
 		Why += FString::Printf(TEXT("; waits it may not make: %d on a junction, %d where a train is booked"), Result.SearchRefusedJunction, Result.SearchRefusedBooked);
-		UE_LOG(LogAutoTrains, Verbose, TEXT("planner: %s searched for another route to its goal, as its plan %s: none found (%d states, %.2f ms on a worker): %s"),
+		AT_LOG(Verbose, TEXT("planner: %s searched for another route to its goal, as its plan %s: none found (%d states, %.2f ms on a worker): %s"),
 			*NameOf(State.Train.Get()), Result.bFailed ? TEXT("finds no way") : TEXT("never gets there"), Result.SearchStates, Result.SearchMilliseconds, *Why);
 	}
 	++mPlans;
@@ -2552,7 +2580,7 @@ void AATTrafficSubsystem::ApplyPlan(FATTrafficTrain& State, const FATSippCycle& 
 			}
 			Places += FString::Printf(TEXT("%s%s: %s"), Places.IsEmpty() ? TEXT("") : TEXT("; "), *Name(Resource), Others.IsEmpty() ? TEXT("nobody else") : *Others);
 		}
-		UE_LOG(LogAutoTrains, Log, TEXT("planner: STUCKPLAN %s: its plans have failed for %.0f s (rank %d, %s, %d states%s, %d tail windows missed, stands at route step %d); held up by %s; what it stands on and who else is booked there: %s"),
+		AT_LOG(Log, TEXT("planner: STUCKPLAN %s: its plans have failed for %.0f s (rank %d, %s, %d states%s, %d tail windows missed, stands at route step %d); held up by %s; what it stands on and who else is booked there: %s"),
 			*NameOf(Train), Now - State.PlanFailedSince, Input.Rank, Input.bStanding ? TEXT("standing") : TEXT("moving"), Result.States, Result.bOutOfRoom ? TEXT(", out of room") : TEXT(""),
 			Result.RejectedTail, Result.StandStep, *By,
 			Places.IsEmpty() ? TEXT("nothing") : *Places);
@@ -2569,7 +2597,7 @@ void AATTrafficSubsystem::ApplyPlan(FATTrafficTrain& State, const FATSippCycle& 
 				TEXT("where it is, with no stop off the routes of the trains it waits for in reach"),
 				TEXT("at its furthest stop, with no stop clear of switches and crossings in reach"), TEXT("as far as it gets") };
 			const FString OnRoute = Result.StandOnRouteOf != INDEX_NONE ? FString::Printf(TEXT(" (on the route of %s)"), *NameOf(TrainOf(Result.StandOnRouteOf))) : FString();
-			UE_LOG(LogAutoTrains, Verbose, TEXT("planner: %s: %s; it stands %s%s until that train has passed (%d states; left out: %d moves out of its reach, %d tail windows missed, %d stays at the goal that don't fit, %d moves it would stall on a climb, %d waits across a junction)"),
+			AT_LOG(Verbose, TEXT("planner: %s: %s; it stands %s%s until that train has passed (%d states; left out: %d moves out of its reach, %d tail windows missed, %d stays at the goal that don't fit, %d moves it would stall on a climb, %d waits across a junction)"),
 				*NameOf(Train), *Failure, Stands[FMath::Clamp(Result.StandKind, 0, 6)], *OnRoute, Result.States, Result.RejectedMotion, Result.RejectedTail, Result.RejectedStay, Result.RejectedClimb, Result.RejectedJunction);
 		}
 		State.PlanFailure = Failure;
@@ -2613,7 +2641,7 @@ void AATTrafficSubsystem::ApplyPlan(FATTrafficTrain& State, const FATSippCycle& 
 					Of->bManaged ? TEXT("driving") : TEXT("not driven"), Of->Speed * 0.036f);
 			};
 			FATTrafficTrain* const* Other = mStateOf.Find(TrainOf(Result.CommittedWith));
-			UE_LOG(LogAutoTrains, Warning, TEXT("planner: CHECK FAILED: %s owns %s, and its plan there doesn't fit %s's booking: %s; now this one: %s; that one: %s"), *NameOf(Train),
+			AT_LOG(Warning, TEXT("planner: CHECK FAILED: %s owns %s, and its plan there doesn't fit %s's booking: %s; now this one: %s; that one: %s"), *NameOf(Train),
 				*Name(Result.CommittedAt), *NameOf(TrainOf(Result.CommittedWith)), *Result.CommittedDetail, *Relation(&State), *Relation(Other ? *Other : nullptr));
 		}
 		State.PlanCommitted = Committed;
@@ -2676,7 +2704,7 @@ void AATTrafficSubsystem::ApplyReroute(FATTrafficTrain& State, const FATSippCycl
 	++mPlanReroutes;
 	State.RerouteCooldown = ATTuning::RerouteHoldSeconds;
 	State.SearchedArrival = -1.0;
-	UE_LOG(LogAutoTrains, Log, TEXT("planner: %s rerouted after %s: %s -> %.0f s to its goal, %d -> %d tracks, applied %s (route search: %d states, %.2f ms on a worker)"),
+	AT_LOG(Log, TEXT("planner: %s rerouted after %s: %s -> %.0f s to its goal, %d -> %d tracks, applied %s (route search: %d states, %.2f ms on a worker)"),
 		*NameOf(Train), *ResourceName(State.Route[Commit].Track, INDEX_NONE), IsOpen(Result.OldArrival) ? TEXT("no way") : *FString::Printf(TEXT("%.0f s"), Result.OldArrival - Cycle.Now),
 		Result.Arrival - Cycle.Now, Input.Route.Num() - Input.Commit - 1, Result.Route.Num() - Input.Commit - 1, bApplied ? TEXT("yes") : TEXT("NO"), Result.SearchStates,
 		Result.SearchMilliseconds);
@@ -2698,6 +2726,7 @@ void AATTrafficSubsystem::ApplyReroute(FATTrafficTrain& State, const FATSippCycl
 		Route.Add({Track, Connections[Index], Distance});
 	}
 	State.Route = MoveTemp(Route);
+	State.RouteHashSteps = -1;
 	State.RoutePath = Train->mAtcData.Path.Get();
 	State.RouteFirstSegment = 0;
 	IndexRoute(State);
@@ -2716,6 +2745,8 @@ void AATTrafficSubsystem::UpdatePlannedTraffic(float DeltaSeconds)
 	{
 		ApplyPlanCycle();
 	}
+	const double Applied = FPlatformTime::Seconds();
+	mTimeApply += Applied - Begin;
 
 	mStateOf.Reset();
 	TSet<FObjectKey> Present;
@@ -2725,9 +2756,9 @@ void AATTrafficSubsystem::UpdatePlannedTraffic(float DeltaSeconds)
 		{
 			mStateOf.Add(Train, &Pair.Value);
 			Present.Add(FObjectKey(Train));
-			IndexRoute(Pair.Value);
 		}
 	}
+	IndexHolders();
 	// Bookings of trains that are gone.
 	TArray<const AFGTrain*> Gone;
 	for (const TPair<FObjectKey, FOwnerBookings>& Pair : mOwnerBookings)
@@ -2763,90 +2794,16 @@ void AATTrafficSubsystem::UpdatePlannedTraffic(float DeltaSeconds)
 	{
 		return static_cast<uint32>(A.PlanRank) < static_cast<uint32>(B.PlanRank);
 	});
+	const double Granting = FPlatformTime::Seconds();
 	for (FATTrafficTrain* State : Driving)
 	{
 		GrantFromPlan(*State, Now);
+		AddHolders(*State);
 	}
-
-	// Check: no two trains hold the same track or crossing zone, apart from following the same way or passing through a
-	// deadlock.
-	for (const FATTrafficTrain* Checked : Driving)
-	{
-		const FATTrafficTrain& State = *Checked;
-		if (State.GhostUntil >= 0.0)
-		{
-			continue;
-		}
-		for (const TPair<const AFGTrain*, FATTrafficTrain*>& Pair : mStateOf)
-		{
-			const FATTrafficTrain& Other = *Pair.Value;
-			if (&Other == &State || Other.GhostUntil >= 0.0 || State.FollowedTrains.Contains(Other.Train) || Other.FollowedTrains.Contains(State.Train))
-			{
-				continue;
-			}
-			TArray<FResourceKey, TInlineAllocator<4>> Shared;
-			for (const TWeakObjectPtr<AFGBuildableRailroadTrack>& Claim : State.Claims)
-			{
-				const AFGBuildableRailroadTrack* Track = Claim.Get();
-				FResourceKey Key;
-				Key.Track = Track;
-				// One behind the other on the same line: the one behind can't get there first.
-				if (Track && !State.Occupied.Contains(const_cast<AFGBuildableRailroadTrack*>(Track)) && HoldsTrack(Other, Track) && !IsBehind(Other, State, Key) && !IsBehind(State, Other, Key))
-				{
-					Shared.Add(Key);
-				}
-			}
-			for (const int32 Crossing : State.ClaimedCrossings)
-			{
-				FResourceKey Key;
-				Key.Crossing = Crossing;
-				if (!State.OccupiedCrossings.Contains(Crossing) && HoldsCrossing(Other, Crossing) && !IsBehind(Other, State, Key) && !IsBehind(State, Other, Key))
-				{
-					Shared.Add(Key);
-				}
-			}
-			const FString Pair2 = NameOf(State.Train.Get()) + TEXT("|") + NameOf(Other.Train.Get());
-			if (Shared.Num() > 0 && Pair2 != mLastDoubleHold)
-			{
-				mLastDoubleHold = Pair2;
-				UE_LOG(LogAutoTrains, Warning, TEXT("planner: CHECK FAILED: %s was granted %s while %s holds it%s"), *NameOf(State.Train.Get()),
-					*ResourceName(Shared[0].Track, INDEX_NONE, Shared[0].Crossing), *NameOf(Other.Train.Get()),
-					Shared[0].Crossing != INDEX_NONE ? *CrossingDetails(State, Other, Shared[0].Crossing, Now) : TEXT(""));
-			}
-		}
-	}
-
-	// Check: no train stands on a crossing zone another train holds; logged with both trains' state, once a pair.
-	for (const TPair<const AFGTrain*, FATTrafficTrain*>& Checked : mStateOf)
-	{
-		const FATTrafficTrain& State = *Checked.Value;
-		for (const int32 Crossing : State.OccupiedCrossings)
-		{
-			for (const TPair<const AFGTrain*, FATTrafficTrain*>& Pair : mStateOf)
-			{
-				const FATTrafficTrain& Other = *Pair.Value;
-				if (&Other == &State || !HoldsCrossing(Other, Crossing) || State.FollowedTrains.Contains(Other.Train) || Other.FollowedTrains.Contains(State.Train))
-				{
-					continue;
-				}
-				const FString Key = NameOf(State.Train.Get()) + TEXT("|") + NameOf(Other.Train.Get()) + TEXT("|") + ResourceName(nullptr, INDEX_NONE, Crossing);
-				if (mLoggedCrossings.Contains(Key))
-				{
-					continue;
-				}
-				mLoggedCrossings.Add(Key);
-				UE_LOG(LogAutoTrains, Warning, TEXT("planner: CROSSING: %s (%s, %.0f km/h, may drive %.0f m%s%s) stands on %s, which %s (%s, %.0f km/h) %s%s"),
-					*NameOf(State.Train.Get()), State.bManaged ? TEXT("driving") : TEXT("not driven"), State.Speed * 0.036f, GetAuthorityDistance(State.Train.Get()) / 100.f,
-					State.BlockedReason.IsEmpty() ? TEXT("") : TEXT(", "), *State.BlockedReason, *ResourceName(nullptr, INDEX_NONE, Crossing), *NameOf(Other.Train.Get()),
-					Other.bManaged ? TEXT("driving") : TEXT("not driven"), Other.Speed * 0.036f, Other.OccupiedCrossings.Contains(Crossing) ? TEXT("stands on too") : TEXT("was granted"),
-					*CrossingDetails(State, Other, Crossing, Now));
-			}
-		}
-	}
-	if (mLoggedCrossings.Num() > 500)
-	{
-		mLoggedCrossings.Reset();
-	}
+	const double Granted = FPlatformTime::Seconds();
+	mTimeGrant += Granted - Granting;
+	CheckConflicts(Driving, Now);
+	mTimeChecks += FPlatformTime::Seconds() - Granted;
 	if (Now >= mWaitDumpAt)
 	{
 		mWaitDumpAt = Now + WaitDumpInterval;
@@ -2863,20 +2820,23 @@ void AATTrafficSubsystem::UpdatePlannedTraffic(float DeltaSeconds)
 	mSinceCycle += DeltaSeconds;
 	if (!mCycle.IsValid())
 	{
+		const double Starting = FPlatformTime::Seconds();
 		StartPlanCycle(Now, mSinceCycle, false);
+		mTimeStart += FPlatformTime::Seconds() - Starting;
 		mSinceCycle = 0.f;
 	}
 	else
 	{
 		++mCyclesLate;
 	}
+	mHoldersValid = false;
 
 	++mPlanUpdates;
 	const double Took = FPlatformTime::Seconds() - Begin;
 	mPlanSeconds += Took;
 	if (Took > SlowUpdateSeconds && Now >= mPlanSlowLoggedAt + SlowLogSeconds)
 	{
-		UE_LOG(LogAutoTrains, Warning, TEXT("planner: an update took %.1f ms (%d trains)"), Took * 1000.0, mStateOf.Num());
+		AT_LOG(Warning, TEXT("planner: an update took %.1f ms (%d trains)"), Took * 1000.0, mStateOf.Num());
 		mPlanSlowLoggedAt = Now;
 	}
 	if (Now >= mPlanSummaryAt)
@@ -2891,20 +2851,33 @@ void AATTrafficSubsystem::UpdatePlannedTraffic(float DeltaSeconds)
 		{
 			HeldNow += Pair.Value.bHeldInPlace ? 1 : 0;
 		}
-		UE_LOG(LogAutoTrains, Log, TEXT("planner: %d trains held where they stand now"), HeldNow);
+		AT_LOG(Log, TEXT("planner: %d trains held where they stand now"), HeldNow);
 		// Junction flow (Docs/Debugging.md, "3.4.0").
 		auto Quantile = [](TArray<float>& Values, float Share) { return Values.Num() > 0 ? Values[FMath::Min(FMath::FloorToInt(Values.Num() * Share), Values.Num() - 1)] : 0.f; };
 		mHandoverGaps.Sort();
 		mHandoverSpeeds.Sort();
 		mHeldSpells.Sort();
-		UE_LOG(LogAutoTrains, Log, TEXT("planner: junction flow, last %.0f s: %d handovers (a train onto a switch or crossing zone another left within %.0f s): gap median %.1f s, p90 %.1f s; speed onto it median %.0f km/h, %d of them had stood within %.0f s; %d held-in-place spells ended, median %.1f s, p90 %.1f s; %d bookings passed over as their trains had passed; inside junction groups %d refusals keeping the plan's order, %d orders given up for a train waiting on this one; %d grants past a train clearing in time, %d CLEAR IN TIME MISSED"),
+		AT_LOG(Log, TEXT("planner: junction flow, last %.0f s: %d handovers (a train onto a switch or crossing zone another left within %.0f s): gap median %.1f s, p90 %.1f s; speed onto it median %.0f km/h, %d of them had stood within %.0f s; %d held-in-place spells ended, median %.1f s, p90 %.1f s; %d bookings passed over as their trains had passed; inside junction groups %d refusals keeping the plan's order, %d orders given up for a train waiting on this one; %d grants past a train clearing in time, %d CLEAR IN TIME MISSED"),
 			PlanSummarySeconds, mHandoverGaps.Num(), HandoverWindowSeconds, Quantile(mHandoverGaps, 0.5f), Quantile(mHandoverGaps, 0.9f), Quantile(mHandoverSpeeds, 0.5f) * 0.036f, mHandoverStood,
 			HandoverStoodSeconds, mHeldSpells.Num(), Quantile(mHeldSpells, 0.5f), Quantile(mHeldSpells, 0.9f), mPassedBookings, mGroupOrderWaits, mGroupOrderYields, mClearInTimeGrants, mClearMisses);
+		// Game-thread time by part (Docs/Debugging.md, "3.5.0").
+		const double Seconds = PlanSummarySeconds;
+		AT_LOG(Log, TEXT("planner: game thread, last %.0f s, ms per second: reading trains %.2f, applying plans %.2f, grants %.2f, checks %.2f, starting a cycle %.2f, after the planner %.2f; control hook in AATControlSubsystem's line"),
+			Seconds, mTimeRead * 1000.0 / Seconds, mTimeApply * 1000.0 / Seconds, mTimeGrant * 1000.0 / Seconds, mTimeChecks * 1000.0 / Seconds, mTimeStart * 1000.0 / Seconds,
+			mTimeAfter * 1000.0 / Seconds);
+		mTimeRead = mTimeApply = mTimeGrant = mTimeChecks = mTimeStart = mTimeAfter = 0.0;
+		for (auto It = mLoggedConflicts.CreateIterator(); It; ++It)
+		{
+			if (Now - It.Value().At > ConflictForgetSeconds)
+			{
+				It.RemoveCurrent();
+			}
+		}
 		mHandoverGaps.Reset();
 		mHandoverSpeeds.Reset();
 		mHeldSpells.Reset();
 		mHandoverStood = mPassedBookings = mGroupOrderWaits = mGroupOrderYields = mClearInTimeGrants = mClearMisses = 0;
-		UE_LOG(LogAutoTrains, Log, TEXT("planner: last %.0f s: %d trains (%d driving), %d bookings now, %.2f ms per update; %d cycles, %.1f ms each on a worker, %d updates waited for one, %d trains moved up after a failed plan; %d plans, %d with a wait, %d failed, %d failed plans naming no train (%d out of room), %d too close to a new stop to stop, %d with no stop off the routes of the trains they wait for in reach, %d on the route of a train going elsewhere, %d committed conflicts, %d reroutes, %d departures predicted"),
+		AT_LOG(Log, TEXT("planner: last %.0f s: %d trains (%d driving), %d bookings now, %.2f ms per update; %d cycles, %.1f ms each on a worker, %d updates waited for one, %d trains moved up after a failed plan; %d plans, %d with a wait, %d failed, %d failed plans naming no train (%d out of room), %d too close to a new stop to stop, %d with no stop off the routes of the trains they wait for in reach, %d on the route of a train going elsewhere, %d committed conflicts, %d reroutes, %d departures predicted"),
 			PlanSummarySeconds, mStateOf.Num(), Driving.Num(), Bookings, mPlanUpdates > 0 ? mPlanSeconds * 1000.0 / mPlanUpdates : 0.0, mCycles,
 			mCycles > 0 ? mCycleMilliseconds / mCycles : 0.0, mCyclesLate, mPlanReorders, mPlans, mPlanWaits, mPlanFailures, mPlanUnnamed, mPlanOutOfRoom, mPlanTooClose, mPlanStoodInWay, mPlanStoodOnRoute, mPlanCommitted,
 			mPlanReroutes, mPlanPredictions);
@@ -2974,7 +2947,7 @@ void AATTrafficSubsystem::LogWaitDump(const FATTrafficTrain& State, double Now) 
 		Lines += FString::Printf(TEXT("\n    its plan finds no way on past %s:"), *ResourceName(PlanKey.Track, PlanKey.Joint, PlanKey.Crossing));
 		AddBookings(PlanKey);
 	}
-	UE_LOG(LogAutoTrains, Log, TEXT("%s"), *Lines);
+	AT_LOG(Log, TEXT("%s"), *Lines);
 }
 
 void AATTrafficSubsystem::LogCrossingEntries(const FATTrafficTrain& State, const TSet<int32>& WasOn, double Now) const
@@ -2991,7 +2964,7 @@ void AATTrafficSubsystem::LogCrossingEntries(const FATTrafficTrain& State, const
 			continue;
 		}
 		const AFGTrain* Train = State.Train.Get();
-		UE_LOG(LogAutoTrains, Warning, TEXT("planner: CROSSING ENTRY: %s came onto %s without holding it (%.0f km/h, may drive %.0f m, full brake %s, forced brake %s, conflict model rebuilt %.0f s ago%s%s): %s"),
+		AT_LOG(Warning, TEXT("planner: CROSSING ENTRY: %s came onto %s without holding it (%.0f km/h, may drive %.0f m, full brake %s, forced brake %s, conflict model rebuilt %.0f s ago%s%s): %s"),
 			*NameOf(Train), *ResourceName(nullptr, INDEX_NONE, Crossing), State.Speed * 0.036f, GetAuthorityDistance(Train) / 100.f, State.bFullBrake ? TEXT("on") : TEXT("off"),
 			State.bForcedBrake ? TEXT("on") : TEXT("off"), FPlatformTime::Seconds() - mConflictsBuiltAt, State.BlockedReason.IsEmpty() ? TEXT("") : TEXT(", last "),
 			*State.BlockedReason, *DescribeCrossing(State, Crossing, Now));
@@ -3070,9 +3043,12 @@ void AATTrafficSubsystem::IndexRoute(FATTrafficTrain& State) const
 	State.RouteIndexOf.Reset();
 	State.JointIndexOf.Reset();
 	State.CrossingIndexOf.Reset();
+	State.RouteExitsOf.Reset();
 	for (int32 Index = 0; Index < State.Route.Num(); ++Index)
 	{
 		State.RouteIndexOf.FindOrAdd(State.Route[Index].Track, Index);
+		const UFGRailroadTrackConnectionComponent* Exit = State.Route[Index].Exit;
+		State.RouteExitsOf.FindOrAdd(State.Route[Index].Track) |= Exit == State.Route[Index].Track->GetConnection(0) ? 1 : Exit == State.Route[Index].Track->GetConnection(1) ? 2 : 4;
 		for (const FATZone& Zone : GetZones(State.Route[Index].Track))
 		{
 			State.CrossingIndexOf.FindOrAdd(Zone.Crossing, Index);
@@ -3081,6 +3057,225 @@ void AATTrafficSubsystem::IndexRoute(FATTrafficTrain& State) const
 		if (Joint != INDEX_NONE)
 		{
 			State.JointIndexOf.FindOrAdd(Joint, Index);
+		}
+	}
+}
+
+void AATTrafficSubsystem::IndexHolders()
+{
+	mTrackHolders.Reset();
+	mJointHolders.Reset();
+	mCrossingHolders.Reset();
+	mVehicleTrains.Reset();
+	int32 Order = 0;
+	for (TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
+	{
+		FATTrafficTrain& State = Pair.Value;
+		State.Order = Order++;
+		if (!State.Train.IsValid())
+		{
+			continue;
+		}
+		AddHolders(State);
+		for (const FATVehicleSpot& Vehicle : State.Vehicles)
+		{
+			FATHolders& Trains = mVehicleTrains.FindOrAdd(Vehicle.Track);
+			if (Trains.Num() == 0 || Trains.Last() != &State)
+			{
+				Trains.AddUnique(&State);
+			}
+		}
+	}
+	mHoldersValid = true;
+}
+
+void AATTrafficSubsystem::AddHolders(FATTrafficTrain& State)
+{
+	auto Add = [&State](FATHolders& Holders)
+	{
+		if (Holders.Num() == 0 || Holders.Last() != &State)
+		{
+			Holders.AddUnique(&State);
+		}
+	};
+	for (AFGBuildableRailroadTrack* Track : State.Occupied)
+	{
+		Add(mTrackHolders.FindOrAdd(Track));
+	}
+	for (const TWeakObjectPtr<AFGBuildableRailroadTrack>& Claim : State.Claims)
+	{
+		if (const AFGBuildableRailroadTrack* Track = Claim.Get())
+		{
+			Add(mTrackHolders.FindOrAdd(Track));
+		}
+	}
+	for (const int32 Joint : State.OccupiedJoints)
+	{
+		Add(mJointHolders.FindOrAdd(Joint));
+	}
+	for (const int32 Joint : State.ClaimedJoints)
+	{
+		Add(mJointHolders.FindOrAdd(Joint));
+	}
+	for (const int32 Crossing : State.OccupiedCrossings)
+	{
+		Add(mCrossingHolders.FindOrAdd(Crossing));
+	}
+	for (const int32 Crossing : State.ClaimedCrossings)
+	{
+		Add(mCrossingHolders.FindOrAdd(Crossing));
+	}
+}
+
+void AATTrafficSubsystem::GetHolders(const FResourceKey& Key, TArray<FATTrafficTrain*, TInlineAllocator<8>>& Out) const
+{
+	Out.Reset();
+	if (!mHoldersValid)
+	{
+		for (const TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
+		{
+			Out.Add(const_cast<FATTrafficTrain*>(&Pair.Value));
+		}
+		return;
+	}
+	const FATHolders* Holders = Key.Joint != INDEX_NONE ? mJointHolders.Find(Key.Joint) : Key.Crossing != INDEX_NONE ? mCrossingHolders.Find(Key.Crossing) : mTrackHolders.Find(Key.Track);
+	if (!Holders)
+	{
+		return;
+	}
+	Out.Append(*Holders);
+	Out.Sort([](const FATTrafficTrain& A, const FATTrafficTrain& B) { return A.Order < B.Order; });
+}
+
+bool AATTrafficSubsystem::IsConflictLogDue(uint8 Kind, const FATTrafficTrain& State, const FATTrafficTrain& Other, const FResourceKey& Key, double Now, int32& OutSince)
+{
+	FATLogged& Logged = mLoggedConflicts.FindOrAdd(MakeTuple(Kind, FObjectKey(State.Train.Get()), FObjectKey(Other.Train.Get()), Key));
+	const bool bFirst = Logged.At <= 0.0;
+	if (!bFirst && Now - Logged.At < ConflictRelogSeconds)
+	{
+		++Logged.Since;
+		return false;
+	}
+	OutSince = bFirst ? 0 : Logged.Since;
+	Logged.At = Now;
+	Logged.Since = 0;
+	return true;
+}
+
+void AATTrafficSubsystem::CheckConflicts(const TArray<FATTrafficTrain*>& Driving, double Now)
+{
+	auto Seen = [](int32 Since) { return Since > 0 ? FString::Printf(TEXT(" (still, seen %d times since its last line)"), Since) : FString(); };
+	TArray<FATTrafficTrain*, TInlineAllocator<8>> Holders;
+	TArray<FATTrafficTrain*, TInlineAllocator<16>> Others;
+	// No two trains hold the same track or crossing zone, apart from following the same way or passing through a deadlock.
+	for (const FATTrafficTrain* Checked : Driving)
+	{
+		const FATTrafficTrain& State = *Checked;
+		if (State.GhostUntil >= 0.0)
+		{
+			continue;
+		}
+		Others.Reset();
+		for (const TWeakObjectPtr<AFGBuildableRailroadTrack>& Claim : State.Claims)
+		{
+			const AFGBuildableRailroadTrack* Track = Claim.Get();
+			if (!Track || State.Occupied.Contains(const_cast<AFGBuildableRailroadTrack*>(Track)))
+			{
+				continue;
+			}
+			FResourceKey Key;
+			Key.Track = Track;
+			GetHolders(Key, Holders);
+			for (FATTrafficTrain* Holder : Holders)
+			{
+				Others.AddUnique(Holder);
+			}
+		}
+		for (const int32 Crossing : State.ClaimedCrossings)
+		{
+			if (State.OccupiedCrossings.Contains(Crossing))
+			{
+				continue;
+			}
+			FResourceKey Key;
+			Key.Crossing = Crossing;
+			GetHolders(Key, Holders);
+			for (FATTrafficTrain* Holder : Holders)
+			{
+				Others.AddUnique(Holder);
+			}
+		}
+		for (const FATTrafficTrain* Each : Others)
+		{
+			const FATTrafficTrain& Other = *Each;
+			if (&Other == &State || !Other.Train.IsValid() || Other.GhostUntil >= 0.0 || State.FollowedTrains.Contains(Other.Train) || Other.FollowedTrains.Contains(State.Train))
+			{
+				continue;
+			}
+			TOptional<FResourceKey> Shared;
+			for (const TWeakObjectPtr<AFGBuildableRailroadTrack>& Claim : State.Claims)
+			{
+				const AFGBuildableRailroadTrack* Track = Claim.Get();
+				FResourceKey Key;
+				Key.Track = Track;
+				// One behind the other on the same line: the one behind can't get there first.
+				if (Track && !State.Occupied.Contains(const_cast<AFGBuildableRailroadTrack*>(Track)) && HoldsTrack(Other, Track) && !IsBehind(Other, State, Key) && !IsBehind(State, Other, Key))
+				{
+					Shared = Key;
+					break;
+				}
+			}
+			for (const int32 Crossing : State.ClaimedCrossings)
+			{
+				FResourceKey Key;
+				Key.Crossing = Crossing;
+				if (!Shared.IsSet() && !State.OccupiedCrossings.Contains(Crossing) && HoldsCrossing(Other, Crossing) && !IsBehind(Other, State, Key) && !IsBehind(State, Other, Key))
+				{
+					Shared = Key;
+				}
+			}
+			int32 Since = 0;
+			if (Shared.IsSet() && IsConflictLogDue(0, State, Other, Shared.GetValue(), Now, Since))
+			{
+				const FResourceKey& Key = Shared.GetValue();
+				AT_LOG(Warning, TEXT("planner: CHECK FAILED: %s was granted %s while %s holds it%s%s"), *NameOf(State.Train.Get()),
+					*ResourceName(Key.Track, INDEX_NONE, Key.Crossing), *NameOf(Other.Train.Get()), *Seen(Since),
+					Key.Crossing != INDEX_NONE ? *CrossingDetails(State, Other, Key.Crossing, Now) : TEXT(""));
+			}
+		}
+	}
+	// No train stands on a crossing zone another train holds, apart from following the same way or passing through.
+	for (const TPair<const AFGTrain*, FATTrafficTrain*>& Checked : mStateOf)
+	{
+		const FATTrafficTrain& State = *Checked.Value;
+		if (State.GhostUntil >= 0.0)
+		{
+			continue;
+		}
+		for (const int32 Crossing : State.OccupiedCrossings)
+		{
+			FResourceKey Key;
+			Key.Crossing = Crossing;
+			GetHolders(Key, Holders);
+			for (const FATTrafficTrain* Each : Holders)
+			{
+				const FATTrafficTrain& Other = *Each;
+				if (&Other == &State || !Other.Train.IsValid() || Other.GhostUntil >= 0.0 || !HoldsCrossing(Other, Crossing) || State.FollowedTrains.Contains(Other.Train)
+					|| Other.FollowedTrains.Contains(State.Train))
+				{
+					continue;
+				}
+				int32 Since = 0;
+				if (!IsConflictLogDue(1, State, Other, Key, Now, Since))
+				{
+					continue;
+				}
+				AT_LOG(Warning, TEXT("planner: CROSSING: %s (%s, %.0f km/h, may drive %.0f m%s%s) stands on %s, which %s (%s, %.0f km/h) %s%s%s"),
+					*NameOf(State.Train.Get()), State.bManaged ? TEXT("driving") : TEXT("not driven"), State.Speed * 0.036f, GetAuthorityDistance(State.Train.Get()) / 100.f,
+					State.BlockedReason.IsEmpty() ? TEXT("") : TEXT(", "), *State.BlockedReason, *ResourceName(nullptr, INDEX_NONE, Crossing), *NameOf(Other.Train.Get()),
+					Other.bManaged ? TEXT("driving") : TEXT("not driven"), Other.Speed * 0.036f, Other.OccupiedCrossings.Contains(Crossing) ? TEXT("stands on too") : TEXT("was granted"),
+					*Seen(Since), *CrossingDetails(State, Other, Crossing, Now));
+			}
 		}
 	}
 }
@@ -3414,11 +3609,11 @@ void AATTrafficSubsystem::ExternalTimeTableChanged(AFGTrain* Train)
 	State->PredictedRoute.Reset();
 	State->PredictedStation = nullptr;
 	State->PredictedAt = -1e9;
-	UE_LOG(LogAutoTrains, Verbose, TEXT("planner: %s's timetable changed; its next leg is predicted again"), *NameOf(Train));
+	AT_LOG(Verbose, TEXT("planner: %s's timetable changed; its next leg is predicted again"), *NameOf(Train));
 	const AFGRailroadTimeTable* TimeTable = Train->GetTimeTable();
 	if (State->DriveState != 0 && TimeTable && TimeTable->GetNumStops() > 0)
 	{
-		UE_LOG(LogAutoTrains, Log, TEXT("drive: %s got timetable stops; its drive to %s ends"), *NameOf(Train), *ResourceName(State->DriveGoal.IsValid() ? State->DriveGoal->GetTrack() : nullptr, INDEX_NONE));
+		AT_LOG(Log, TEXT("drive: %s got timetable stops; its drive to %s ends"), *NameOf(Train), *ResourceName(State->DriveGoal.IsValid() ? State->DriveGoal->GetTrack() : nullptr, INDEX_NONE));
 		State->DriveGoal = nullptr;
 		State->DriveState = 0;
 	}
@@ -3437,7 +3632,7 @@ bool AATTrafficSubsystem::ExternalDriveTo(AFGTrain* Train, UFGRailroadTrackConne
 	}
 	if (!Why.IsEmpty())
 	{
-		UE_LOG(LogAutoTrains, Warning, TEXT("drive: %s can't be sent to %s: %s"), *NameOf(Train), *ResourceName(Goal ? Goal->GetTrack() : nullptr, INDEX_NONE), *Why);
+		AT_LOG(Warning, TEXT("drive: %s can't be sent to %s: %s"), *NameOf(Train), *ResourceName(Goal ? Goal->GetTrack() : nullptr, INDEX_NONE), *Why);
 		if (State)
 		{
 			State->DriveGoal = Goal;
@@ -3448,14 +3643,14 @@ bool AATTrafficSubsystem::ExternalDriveTo(AFGTrain* Train, UFGRailroadTrackConne
 	// The game follows a path without a station only while the timetable has no stops.
 	if (AFGRailroadTimeTable* TimeTable = Train->GetTimeTable(); TimeTable && TimeTable->GetNumStops() > 0)
 	{
-		UE_LOG(LogAutoTrains, Log, TEXT("drive: %s's timetable (%d stops) is emptied for its drive"), *NameOf(Train), TimeTable->GetNumStops());
+		AT_LOG(Log, TEXT("drive: %s's timetable (%d stops) is emptied for its drive"), *NameOf(Train), TimeTable->GetNumStops());
 		TimeTable->SetStops(TArray<FTimeTableStop>());
 	}
 	State->DriveGoal = Goal;
 	State->DriveState = 1;
 	State->DriveSetAt = -1.0;
 	State->LegStart = -1.0;
-	UE_LOG(LogAutoTrains, Log, TEXT("drive: %s is sent to the end of %s, %d tracks ahead"), *NameOf(Train), *ResourceName(Goal->GetTrack(), INDEX_NONE), Route.Num());
+	AT_LOG(Log, TEXT("drive: %s is sent to the end of %s, %d tracks ahead"), *NameOf(Train), *ResourceName(Goal->GetTrack(), INDEX_NONE), Route.Num());
 	UpdateDrive(*State, Train, World->GetTimeSeconds());
 	return State->DriveState != 3;
 }
@@ -3473,7 +3668,7 @@ void AATTrafficSubsystem::ExternalCancelDrive(AFGTrain* Train)
 	{
 		return;
 	}
-	UE_LOG(LogAutoTrains, Log, TEXT("drive: %s's drive to %s is cancelled (it was %s)"), *NameOf(Train), *ResourceName(State->DriveGoal.IsValid() ? State->DriveGoal->GetTrack() : nullptr, INDEX_NONE),
+	AT_LOG(Log, TEXT("drive: %s's drive to %s is cancelled (it was %s)"), *NameOf(Train), *ResourceName(State->DriveGoal.IsValid() ? State->DriveGoal->GetTrack() : nullptr, INDEX_NONE),
 		State->DriveState == 1 ? TEXT("under way") : State->DriveState == 2 ? TEXT("there") : TEXT("without a way"));
 	// Still on its station-less path: dropped, or the game would drive on past the goal once nothing stops it there.
 	const FTrainAtcData& Atc = Train->mAtcData;
@@ -3536,13 +3731,13 @@ bool AATTrafficSubsystem::StartDrive(FATTrafficTrain& State, AFGTrain* Train, do
 	State.DriveSetAt = Now;
 	if (!Why.IsEmpty())
 	{
-		UE_LOG(LogAutoTrains, Warning, TEXT("drive: NO WAY: %s can't drive to %s: %s"), *NameOf(Train), *ResourceName(Goal ? Goal->GetTrack() : nullptr, INDEX_NONE), *Why);
+		AT_LOG(Warning, TEXT("drive: NO WAY: %s can't drive to %s: %s"), *NameOf(Train), *ResourceName(Goal ? Goal->GetTrack() : nullptr, INDEX_NONE), *Why);
 		State.DriveState = 3;
 		return false;
 	}
 	// Idle, the game only looks for a timetable stop; it follows a path it is given only in this state.
 	Train->GotoSelfDrivingState(ESelfDrivingLocomotiveState::SDLS_FollowPath);
-	UE_LOG(LogAutoTrains, Log, TEXT("drive: %s drives to the end of %s (%d tracks)"), *NameOf(Train), *ResourceName(Goal->GetTrack(), INDEX_NONE), Route.Num());
+	AT_LOG(Log, TEXT("drive: %s drives to the end of %s (%d tracks)"), *NameOf(Train), *ResourceName(Goal->GetTrack(), INDEX_NONE), Route.Num());
 	return true;
 }
 
@@ -3555,14 +3750,14 @@ void AATTrafficSubsystem::UpdateDrive(FATTrafficTrain& State, AFGTrain* Train, d
 	const UFGRailroadTrackConnectionComponent* Goal = State.DriveGoal.Get();
 	if (!Goal)
 	{
-		UE_LOG(LogAutoTrains, Warning, TEXT("drive: NO WAY: %s's goal was dismantled"), *NameOf(Train));
+		AT_LOG(Warning, TEXT("drive: NO WAY: %s's goal was dismantled"), *NameOf(Train));
 		State.DriveState = 3;
 		return;
 	}
 	const AFGRailroadTimeTable* TimeTable = Train->GetTimeTable();
 	if (TimeTable && TimeTable->GetNumStops() > 0)
 	{
-		UE_LOG(LogAutoTrains, Log, TEXT("drive: %s got timetable stops; its drive to %s ends"), *NameOf(Train), *ResourceName(Goal->GetTrack(), INDEX_NONE));
+		AT_LOG(Log, TEXT("drive: %s got timetable stops; its drive to %s ends"), *NameOf(Train), *ResourceName(Goal->GetTrack(), INDEX_NONE));
 		State.DriveGoal = nullptr;
 		State.DriveState = 0;
 		return;
@@ -3577,7 +3772,7 @@ void AATTrafficSubsystem::UpdateDrive(FATTrafficTrain& State, AFGTrain* Train, d
 	if (bOnGoalPath && Left <= GetDriveStopMargin(Goal) + ArrivedSlackDistance && State.Speed < StandingSpeed)
 	{
 		State.DriveState = 2;
-		UE_LOG(LogAutoTrains, Log, TEXT("drive: %s has arrived at the end of %s (%.0f m short)"), *NameOf(Train), *ResourceName(Goal->GetTrack(), INDEX_NONE), Left / 100.f);
+		AT_LOG(Log, TEXT("drive: %s has arrived at the end of %s (%.0f m short)"), *NameOf(Train), *ResourceName(Goal->GetTrack(), INDEX_NONE), Left / 100.f);
 		return;
 	}
 	// Not on its path to the goal (not given yet, or the game dropped it): given again, at most this often.

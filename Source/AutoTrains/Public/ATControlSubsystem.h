@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystem/ModSubsystem.h"
+#include "Tasks/Pipe.h"
 #include "ATControlSubsystem.generated.h"
 
 class AFGTrain;
@@ -62,7 +63,8 @@ private:
 	// Points telemetry at a new CSV file, queues its consist and header lines and deletes the oldest telemetry files
 	// over the folder budget.
 	void StartTelemetryFile();
-	void PruneTelemetry() const;
+	// Deletes the oldest telemetry files, never Keep, while all of them together are over the folder budget (on a worker).
+	static void PruneTelemetry(const FString& Keep);
 
 	// Appends one telemetry row per train.
 	void SampleTelemetry(float SampleSeconds);
@@ -76,6 +78,9 @@ private:
 	float mLogTime = 0.f;
 	FString mTelemetryPath;
 	TArray<FString> mPendingRows;
+	// Telemetry files are written on a worker, one write after another; bytes queued for the current file.
+	UE::Tasks::FPipe mTelemetryPipe{TEXT("AutoTrains telemetry")};
+	int64 mTelemetryBytes = 0;
 
 	// Time spent in AfterTickAtc since the last report.
 	double mHookSeconds = 0.0;

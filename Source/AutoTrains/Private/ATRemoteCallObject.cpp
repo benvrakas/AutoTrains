@@ -43,13 +43,13 @@ UATRemoteCallObject* UATRemoteCallObject::GetLocal(const UObject* WorldContext)
 	AFGPlayerController* Controller = WorldContext ? Cast<AFGPlayerController>(UGameplayStatics::GetPlayerController(WorldContext, 0)) : nullptr;
 	if (!Controller)
 	{
-		UE_LOG(LogAutoTrains, Warning, TEXT("Settings: no local player controller to send settings through"));
+		AT_LOG(Warning, TEXT("Settings: no local player controller to send settings through"));
 		return nullptr;
 	}
 	UATRemoteCallObject* RCO = Controller->GetRemoteCallObjectOfClass<UATRemoteCallObject>();
 	if (!RCO)
 	{
-		UE_LOG(LogAutoTrains, Warning, TEXT("Settings: remote call object not registered on the local player (is Auto Trains on the server?)"));
+		AT_LOG(Warning, TEXT("Settings: remote call object not registered on the local player (is Auto Trains on the server?)"));
 	}
 	return RCO;
 }
@@ -87,7 +87,7 @@ void UATRemoteCallObject::Server_SetSettings_Implementation(const TArray<FATSett
 {
 	if (!AATChatCommand::MayChangeWorld(GetOwnerPlayerController()))
 	{
-		UE_LOG(LogAutoTrains, Log, TEXT("Settings: ignored %d Mods menu changes from %s: not a server admin"), Changes.Num(), *GetPlayerName());
+		AT_LOG(Display, TEXT("Settings: ignored %d Mods menu changes from %s: not a server admin"), Changes.Num(), *GetPlayerName());
 		Client_ShowMessage(TEXT("This server keeps its own Auto Trains settings, and only a server admin can change them. Your change still applies in games you host."));
 		return;
 	}
@@ -105,7 +105,7 @@ void UATRemoteCallObject::Server_SetSettings_Implementation(const TArray<FATSett
 		{
 			Refused.Add(Message);
 		}
-		UE_LOG(LogAutoTrains, Log, TEXT("Settings: Mods menu of %s: %s %s: %s"), *GetPlayerName(), *Change.Key, *Change.Value, *Message);
+		AT_LOG(Display, TEXT("Settings: Mods menu of %s: %s %s: %s"), *GetPlayerName(), *Change.Key, *Change.Value, *Message);
 	}
 	if (Refused.Num() > 0)
 	{
@@ -144,7 +144,7 @@ void UATRemoteCallObject::Server_MarkTrain_Implementation(AFGTrain* Train)
 	if (Traffic && Train)
 	{
 		const FString Line = Traffic->MarkForPlayer(Train, GetOwnerPlayerController());
-		UE_LOG(LogAutoTrains, Log, TEXT("UI: %s marked the way of %s: %s"), *GetPlayerName(), *Train->GetTrainName().ToString(), *Line);
+		AT_LOG(Log, TEXT("UI: %s marked the way of %s: %s"), *GetPlayerName(), *Train->GetTrainName().ToString(), *Line);
 		Client_ShowMessage(Line);
 	}
 }

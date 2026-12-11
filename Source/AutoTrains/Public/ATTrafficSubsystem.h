@@ -320,6 +320,17 @@ struct FATTrafficTrain
 	TMap<const AFGBuildableRailroadTrack*, int32> RouteIndexOf;
 	TMap<int32, int32> JointIndexOf;
 	TMap<int32, int32> CrossingIndexOf;
+	// Which ends of each route track the route leaves it through: bit 0 its connection 0, bit 1 its connection 1.
+	TMap<const AFGBuildableRailroadTrack*, uint8> RouteExitsOf;
+	// The route's tracks and exits as last indexed (a hash and how many steps), so an unchanged route isn't indexed again;
+	// RouteHashSteps -1 has it indexed at the next read.
+	uint32 RouteHash = 0;
+	int32 RouteHashSteps = -1;
+	// Its place in mTrains in the current update: every pass over a few of the trains goes in this order, as a pass over
+	// all of them would.
+	int32 Order = 0;
+	// Derailed at the last update, already reported.
+	bool bDerailReported = false;
 	// In a cycle of trains waiting for each other.
 	bool bDeadlocked = false;
 	// When its plan had it move off from where it now stands (world seconds): the plan's departure if it came to a stand
@@ -495,6 +506,8 @@ private:
 	void UpdateAuthority(FATTrafficTrain& State) const;
 	void RefreshClaimedJoints(FATTrafficTrain& State) const;
 	void LogDeadlocks();
+	// DERAILED warning and fault line for Train, which derailed since the last update; Was is its state at that update.
+	void LogDerailment(const FATTrafficTrain& Was, const AFGTrain* Train, double Now);
 	// The beta safeguard's main rule: a managed train that has stood held up PassAfterSeconds past when its plan had it
 	// move off passes through what is in its way, unless it queues behind a train standing or docked there
 	// (Docs/Debugging.md, "3.1.0").
@@ -709,6 +722,18 @@ private:
 	bool IsSearchDue(FATTrafficTrain& State, float DeltaSeconds);
 	// Indexes State's route: the route step of each track (first time on the route) and of the switch before it.
 	void IndexRoute(FATTrafficTrain& State) const;
+	// Builds the holder and vehicle indexes from every train's holdings (mHoldersValid until the update ends).
+	void IndexHolders();
+	// Adds what State holds now to the holder index.
+	void AddHolders(FATTrafficTrain& State);
+	// The trains that may hold Key, in mTrains order; every train when the index isn't built.
+	void GetHolders(const FResourceKey& Key, TArray<FATTrafficTrain*, TInlineAllocator<8>>& Out) const;
+	// The overlap checks after the grants: CHECK FAILED (two trains hold one track or crossing zone) and CROSSING (a train
+	// stands on a crossing zone another holds).
+	void CheckConflicts(const TArray<FATTrafficTrain*>& Driving, double Now);
+	// Whether a conflict line of Kind for the pair at Key is due: the first time, then at most once a minute while it
+	// lasts; OutSince is how many updates it was seen since it was last logged.
+	bool IsConflictLogDue(uint8 Kind, const FATTrafficTrain& State, const FATTrafficTrain& Other, const FResourceKey& Key, double Now, int32& OutSince);
 	// Returns the step of Of's route at which Other's front stands, the same way and ahead of Of's front, or INDEX_NONE.
 	int32 FrontIndexOn(const FATTrafficTrain& Of, const FATTrafficTrain& Other) const;
 	// Sets PlanRank of the self-driving trains in Trains and sorts them by it: a train ahead of another on that one's
@@ -893,10 +918,40 @@ private:
 	double mPlanSummaryAt = 0.0;
 	double mPlanSlowLoggedAt = -1e9;
 	double mWaitDumpAt = 0.0;
-	// The last pair of trains logged holding conflicting resources, and the trains and tracks logged standing on a track
-	// crossing one another train holds.
-	FString mLastDoubleHold;
-	TSet<FString> mLoggedCrossings;
+	// CHECK FAILED and CROSSING lines by kind, train pair and place: when each was last logged (world seconds) and how many
+	// updates it was seen since, so each is logged once and then at most once a minute while it lasts.
+	struct FATLogged
+	{
+		double At = 0.0;
+		int32 Since = 0;
+	};
+	TMap<TTuple<uint8, FObjectKey, FObjectKey, FResourceKey>, FATLogged> mLoggedConflicts;
+	// Trains that may hold each track, switch and crossing zone (more than do: HoldsTrack, HoldsJoint and HoldsCrossing
+	// decide), and the trains with a vehicle on each track, while an update grants and checks (mHoldersValid): the checks
+	// look at those trains only, in mTrains order.
+	using FATHolders = TArray<FATTrafficTrain*, TInlineAllocator<2>>;
+	TMap<const AFGBuildableRailroadTrack*, FATHolders> mTrackHolders;
+	TMap<int32, FATHolders> mJointHolders;
+	TMap<int32, FATHolders> mCrossingHolders;
+	TMap<const AFGBuildableRailroadTrack*, FATHolders> mVehicleTrains;
+	bool mHoldersValid = false;
+	// Switches set for a train while the game wouldn't have (another train within 12 m), for a derailment's report: when
+	// (world seconds), for which train, and the track before the switch.
+	struct FATSwitchSet
+	{
+		double At = 0.0;
+		FString Train;
+		FString Track;
+	};
+	TArray<FATSwitchSet> mForcedSwitches;
+	// Game-thread time by part since the last summary: reading trains, applying a cycle's plans, starting a cycle, the
+	// grants, the checks, and what follows the planner (pass-through, deadlocks). [s]
+	double mTimeRead = 0.0;
+	double mTimeApply = 0.0;
+	double mTimeStart = 0.0;
+	double mTimeGrant = 0.0;
+	double mTimeChecks = 0.0;
+	double mTimeAfter = 0.0;
 	// Handovers since the last summary: who left each switch and crossing zone last and when (world seconds), the gaps
 	// from one train's rear out to the next train's front in [s], the speeds trains came onto them at [cm/s], and how
 	// many of those trains had stood within HandoverStoodSeconds before.

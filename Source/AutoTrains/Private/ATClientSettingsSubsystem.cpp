@@ -65,7 +65,7 @@ void AATClientSettingsSubsystem::Tick(float DeltaSeconds)
 	mPendingEdits.Reset();
 	if (UATRemoteCallObject* RCO = UATRemoteCallObject::GetLocal(this))
 	{
-		UE_LOG(LogAutoTrains, Log, TEXT("Settings: sending %d Mods menu changes to the server"), Changes.Num());
+		AT_LOG(Display, TEXT("Settings: sending %d Mods menu changes to the server"), Changes.Num());
 		RCO->Server_SetSettings(Changes);
 	}
 }

@@ -98,7 +98,7 @@ void AATControlSubsystem::Tick(float DeltaSeconds)
 	if (mHookReportTimer <= 0.f)
 	{
 		mHookReportTimer = 10.f;
-		UE_LOG(LogAutoTrains, Log, TEXT("Control hook: %d calls in 10 s, %.2f us each, %.3f ms per second"),
+		AT_LOG(Log, TEXT("Control hook: %d calls in 10 s, %.2f us each, %.3f ms per second"),
 			mHookCalls, mHookCalls > 0 ? mHookSeconds * 1e6 / mHookCalls : 0.0, mHookSeconds * 100.0);
 		mHookSeconds = 0.0;
 		mHookCalls = 0;
@@ -108,6 +108,7 @@ void AATControlSubsystem::Tick(float DeltaSeconds)
 void AATControlSubsystem::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	FlushTelemetry();
+	mTelemetryPipe.WaitUntilEmpty();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -225,7 +226,7 @@ TArray<FString> AATControlSubsystem::ListTrains() const
 	}
 	for (const FString& Line : Lines)
 	{
-		UE_LOG(LogAutoTrains, Log, TEXT("list: %s"), *Line);
+		AT_LOG(Log, TEXT("list: %s"), *Line);
 	}
 	return Lines;
 }
@@ -240,7 +241,7 @@ FString AATControlSubsystem::SetTelemetry(bool bOn)
 	if (!bOn)
 	{
 		FlushTelemetry();
-		UE_LOG(LogAutoTrains, Log, TEXT("Telemetry stopped: %s"), *mTelemetryPath);
+		AT_LOG(Display, TEXT("Telemetry stopped: %s"), *mTelemetryPath);
 		return FString::Printf(TEXT("telemetry saved to %s"), *mTelemetryPath);
 	}
 
@@ -253,7 +254,7 @@ FString AATControlSubsystem::SetTelemetry(bool bOn)
 	mPendingRows.Reset();
 	StartTelemetryFile();
 	FlushTelemetry();
-	UE_LOG(LogAutoTrains, Log, TEXT("Telemetry started: %s"), *mTelemetryPath);
+	AT_LOG(Display, TEXT("Telemetry started: %s"), *mTelemetryPath);
 	return FString::Printf(TEXT("writing telemetry to %s"), *mTelemetryPath);
 }
 
@@ -261,7 +262,7 @@ FString AATControlSubsystem::SetAutopilot(AFGTrain* Train, bool bEnabled)
 {
 	Train->SetSelfDrivingEnabled(bEnabled);
 	const FString Message = FString::Printf(TEXT("%s: autopilot %s."), *Train->GetTrainName().ToString(), Train->IsSelfDrivingEnabled() ? TEXT("on") : TEXT("off"));
-	UE_LOG(LogAutoTrains, Log, TEXT("%s"), *Message);
+	AT_LOG(Display, TEXT("%s"), *Message);
 	return Message;
 }
 
@@ -277,7 +278,7 @@ FString AATControlSubsystem::SetAutopilotAll(bool bEnabled)
 		}
 	}
 	const FString Message = FString::Printf(TEXT("Autopilot turned %s on %d trains."), bEnabled ? TEXT("on") : TEXT("off"), Changed);
-	UE_LOG(LogAutoTrains, Log, TEXT("%s"), *Message);
+	AT_LOG(Display, TEXT("%s"), *Message);
 	return Message;
 }
 
@@ -307,12 +308,12 @@ FString AATControlSubsystem::RemoveAllSignals()
 	const int32 Remaining = CountSignals();
 	const FString Message = FString::Printf(TEXT("Removed %d signals (%d path, %d block; %d needed a forced destroy); %d left."), Signals.Num(), PathSignals,
 		Signals.Num() - PathSignals, Forced, Remaining);
-	UE_LOG(LogAutoTrains, Log, TEXT("%s"), *Message);
+	AT_LOG(Display, TEXT("%s"), *Message);
 
 	FTimerHandle Handle;
 	GetWorldTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [this]()
 	{
-		UE_LOG(LogAutoTrains, Log, TEXT("Signals in the world one second after removal: %d"), CountSignals());
+		AT_LOG(Log, TEXT("Signals in the world one second after removal: %d"), CountSignals());
 	}), 1.f, false);
 	return Message;
 }
@@ -387,11 +388,12 @@ void AATControlSubsystem::StartTelemetryFile()
 			Consist.MaxTractiveEffort / 100000.f, Consist.MaxAirBrakingEffort / 100000.f, Consist.MaxDynamicBrakingEffort / 100000.f,
 			Consist.MaxBrakeDeceleration / 100.f, Consist.MaxBrakeDistance / 100.f));
 	}
+	mTelemetryBytes = 0;
 	mPendingRows.Add(TEXT("time_s,train,train_id,self_driving,status,speed_kmh,game_target_kmh,final_target_kmh,accel_ms2,odometer_m,goal_distance_m,restrictive_aspect,restrictive_distance_m,next_signal_aspect,next_signal_distance_m,front_track,front_offset_m,rear_track,rear_offset_m,docking,error,traffic_managed,authority_m,claims,waiting_s,blocked_by,full_brake,catch_armed,plan_brake_ms2,throttle,tractive_kN,brake_kN,resistive_kN,gradient_kN,mass_t"));
-	PruneTelemetry();
+	mTelemetryPipe.Launch(TEXT("AutoTrains telemetry prune"), [Keep = mTelemetryPath]() { PruneTelemetry(Keep); });
 }
 
-void AATControlSubsystem::PruneTelemetry() const
+void AATControlSubsystem::PruneTelemetry(const FString& Keep)
 {
 	TArray<FString> Names;
 	IFileManager::Get().FindFiles(Names, *(GetTelemetryDir() / TEXT("telemetry-*.csv")), true, false);
@@ -401,7 +403,7 @@ void AATControlSubsystem::PruneTelemetry() const
 	for (const FString& Name : Names)
 	{
 		const FString Path = GetTelemetryDir() / Name;
-		if (Path == mTelemetryPath)
+		if (Path == Keep)
 		{
 			continue;
 		}
@@ -412,11 +414,11 @@ void AATControlSubsystem::PruneTelemetry() const
 		}
 		else if (IFileManager::Get().Delete(*Path))
 		{
-			UE_LOG(LogAutoTrains, Log, TEXT("Telemetry: deleted %s (%.0f MB) to stay under %.0f MB"), *Name, Size / 1048576.0, TelemetryFolderBytes / 1048576.0);
+			AT_LOG(Log, TEXT("Telemetry: deleted %s (%.0f MB) to stay under %.0f MB"), *Name, Size / 1048576.0, TelemetryFolderBytes / 1048576.0);
 		}
 		else
 		{
-			UE_LOG(LogAutoTrains, Warning, TEXT("Telemetry: could not delete %s"), *Path);
+			AT_LOG(Warning, TEXT("Telemetry: could not delete %s"), *Path);
 		}
 	}
 }
@@ -427,17 +429,24 @@ void AATControlSubsystem::FlushTelemetry()
 	{
 		return;
 	}
-	const FString Text = FString::Join(mPendingRows, TEXT("\n")) + TEXT("\n");
-	if (!FFileHelper::SaveStringToFile(Text, *mTelemetryPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM, &IFileManager::Get(), FILEWRITE_Append))
+	for (const FString& Row : mPendingRows)
 	{
-		UE_LOG(LogAutoTrains, Error, TEXT("Could not write telemetry to %s"), *mTelemetryPath);
+		mTelemetryBytes += Row.Len() + 1;
 	}
+	mTelemetryPipe.Launch(TEXT("AutoTrains telemetry write"), [Rows = MoveTemp(mPendingRows), Path = mTelemetryPath]()
+	{
+		const FString Text = FString::Join(Rows, TEXT("\n")) + TEXT("\n");
+		if (!FFileHelper::SaveStringToFile(Text, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM, &IFileManager::Get(), FILEWRITE_Append))
+		{
+			AT_LOG(Error, TEXT("Could not write telemetry to %s"), *Path);
+		}
+	});
 	mPendingRows.Reset();
-	if (mLogging && IFileManager::Get().FileSize(*mTelemetryPath) >= TelemetryFileBytes)
+	if (mLogging && mTelemetryBytes >= TelemetryFileBytes)
 	{
 		const FString Finished = mTelemetryPath;
 		StartTelemetryFile();
 		FlushTelemetry();
-		UE_LOG(LogAutoTrains, Log, TEXT("Telemetry: %s is full, continuing in %s"), *Finished, *mTelemetryPath);
+		AT_LOG(Log, TEXT("Telemetry: %s is full, continuing in %s"), *Finished, *mTelemetryPath);
 	}
 }

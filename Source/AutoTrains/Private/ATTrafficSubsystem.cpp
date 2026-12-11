@@ -37,6 +37,8 @@ namespace
 	// this long. [cm] [s]
 	constexpr float GhostExtraDistance = 30000.f;
 	constexpr double GhostMaxSeconds = 120.0;
+	// A pass-through still on a junction or inside another train at its limit goes on at most this much longer. [s]
+	constexpr double GhostClearSeconds = 60.0;
 	// How long a train stands (not docked) before the STANDING lines name it, and how often they are written. [s]
 	constexpr double StandingLogSeconds = 300.0;
 	// Tracks the two vehicles of the last contact let through were on, and the trains on them at the next update.
@@ -561,15 +563,6 @@ void AATTrafficSubsystem::UpdateTraffic(float DeltaSeconds)
 		if (State.GhostUntil >= 0.0)
 		{
 			State.GhostLeft -= State.Speed * DeltaSeconds;
-			// It passes on until its whole body is clear of every switch and crossing, so it never ends a pass-through on a
-			// junction (in a roundabout, blocking every entry); GhostMaxSeconds still bounds it.
-			const bool bOnJunction = State.OccupiedJoints.Num() > 0 || State.OccupiedCrossings.Num() > 0;
-			if ((State.GhostLeft <= 0.f && !bOnJunction) || WorldNow > State.GhostUntil || !State.bManaged)
-			{
-				State.GhostUntil = -1.0;
-				AT_LOG(Warning, TEXT("traffic: %s has passed through %s"), *TrainName(Train), State.bUnjamGhost ? TEXT("(unjam window over)") : TEXT("what was in its way"));
-				State.bUnjamGhost = false;
-			}
 		}
 		State.RerouteCooldown = FMath::Max(0.f, State.RerouteCooldown - DeltaSeconds);
 	}
@@ -580,6 +573,7 @@ void AATTrafficSubsystem::UpdateTraffic(float DeltaSeconds)
 			It.RemoveCurrent();
 		}
 	}
+	EndPassThroughs(WorldNow);
 	// Unjam at start: once per world, at the first update that sees its trains.
 	if (!mStartChecked && mTrains.Num() > 0)
 	{
@@ -638,6 +632,52 @@ void AATTrafficSubsystem::UpdateTraffic(float DeltaSeconds)
 	PassHeldTrains();
 	LogDeadlocks();
 	mTimeAfter += FPlatformTime::Seconds() - AfterBegin;
+}
+
+void AATTrafficSubsystem::EndPassThroughs(double Now)
+{
+	if (!Algo::AnyOf(mTrains, [](const TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair) { return Pair.Value.GhostUntil >= 0.0; }))
+	{
+		return;
+	}
+	// Every vehicle by the track it is on.
+	TMap<const AFGBuildableRailroadTrack*, TArray<TPair<const FATTrafficTrain*, const FATVehicleSpot*>, TInlineAllocator<4>>> VehiclesOn;
+	for (const TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
+	{
+		for (const FATVehicleSpot& Vehicle : Pair.Value.Vehicles)
+		{
+			VehiclesOn.FindOrAdd(Vehicle.Track).Add({&Pair.Value, &Vehicle});
+		}
+	}
+	for (TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
+	{
+		FATTrafficTrain& State = Pair.Value;
+		if (State.GhostUntil < 0.0)
+		{
+			continue;
+		}
+		// It passes on until its whole body is clear of every switch and crossing (ending on a junction in a roundabout
+		// blocks every entry) and of every other train's body (ending inside one locks both; Docs/Debugging.md, "1.18.1",
+		// "3.5.0"); past its limit by GhostClearSeconds it ends wherever it is.
+		const bool bOnJunction = State.OccupiedJoints.Num() > 0 || State.OccupiedCrossings.Num() > 0;
+		const bool bInTrain = State.Vehicles.ContainsByPredicate([&State, &VehiclesOn](const FATVehicleSpot& Mine)
+		{
+			const auto* On = VehiclesOn.Find(Mine.Track);
+			return On && On->ContainsByPredicate([&State, &Mine](const TPair<const FATTrafficTrain*, const FATVehicleSpot*>& Other)
+			{
+				return Other.Key != &State && FMath::Abs(Other.Value->Offset - Mine.Offset) < Other.Value->HalfLength + Mine.HalfLength;
+			});
+		});
+		const bool bClear = !bOnJunction && !bInTrain;
+		const bool bLate = Now > State.GhostUntil + GhostClearSeconds;
+		if ((bClear && (State.GhostLeft <= 0.f || Now > State.GhostUntil)) || bLate || !State.bManaged)
+		{
+			State.GhostUntil = -1.0;
+			AT_LOG(Warning, TEXT("traffic: %s has passed through %s%s"), *TrainName(State.Train.Get()), State.bUnjamGhost ? TEXT("(unjam window over)") : TEXT("what was in its way"),
+				bClear || !State.bManaged ? TEXT("") : bInTrain ? TEXT(", still inside another train") : TEXT(", still on a switch or crossing"));
+			State.bUnjamGhost = false;
+		}
+	}
 }
 
 void AATTrafficSubsystem::LogDerailment(const FATTrafficTrain& Was, const AFGTrain* Train, double Now)
@@ -1837,9 +1877,8 @@ void AATTrafficSubsystem::PassHeldTrains()
 	{
 		FATTrafficTrain& State = Pair.Value;
 		const AFGTrain* Train = State.Train.Get();
-		// Held in place, or not planned yet: it has no plan to be past, so it is past nothing until its plan is in
-		// (Docs/Debugging.md, "3.4.0").
-		if (!Train || !State.bManaged || Train->IsDocked() || State.StoppedSeconds <= 0.f || State.bHeldInPlace || !State.bHasPlan)
+		// Held in place or not planned yet, it counts from its stand, as any train (Docs/Debugging.md, "3.5.0").
+		if (!Train || !State.bManaged || Train->IsDocked() || State.StoppedSeconds <= 0.f)
 		{
 			State.StandGo = -1.0;
 			continue;
@@ -2088,22 +2127,19 @@ void AATTrafficSubsystem::LogDeadlocks()
 	// by hand (BLOCKED). Each is logged when it first shows up, with the trains whose chains end at it; a stuck train
 	// looks for another way at once.
 	auto IsWaiting = [this](const FATTrafficTrain* State) { return State && State->bManaged && State->WaitingSeconds >= ATTuning::DeadlockWaitSeconds; };
-	// Standing in a station, docked or not, a train is at a stop on purpose: never passed through.
-	auto IsInStation = [](const FATTrafficTrain* State)
-	{
-		return State && State->Vehicles.ContainsByPredicate([](const FATVehicleSpot& Vehicle) { return Vehicle.Track && Vehicle.Track->GetIsOwnedByPlatform(); });
-	};
-	auto IsUndriven = [&IsInStation](const FATTrafficTrain* State)
+	// Parked or driven by hand, not docked, wherever it stands (a station too: it won't leave by itself; Docs/Debugging.md,
+	// "3.5.0").
+	auto IsUndriven = [](const FATTrafficTrain* State)
 	{
 		const AFGTrain* Train = State ? State->Train.Get() : nullptr;
-		return Train && !State->bManaged && !Train->IsDocked() && !Train->IsSelfDrivingEnabled() && !IsInStation(State);
+		return Train && !State->bManaged && !Train->IsDocked() && !Train->IsSelfDrivingEnabled();
 	};
 	// Self-driving and standing still that long, not docked and not waiting for anything: nothing in traffic holds it,
 	// so it holds the others for good (no timetable, no path, a stop it can't reach; Docs/Debugging.md, "2.1.0").
-	auto IsIdle = [this, &IsWaiting, &IsInStation](const FATTrafficTrain* State)
+	auto IsIdle = [this, &IsWaiting](const FATTrafficTrain* State)
 	{
 		const AFGTrain* Train = State ? State->Train.Get() : nullptr;
-		return Train && Train->IsSelfDrivingEnabled() && !Train->IsDocked() && !IsInStation(State) && !IsWaiting(State) && State->Speed < 100.f
+		return Train && Train->IsSelfDrivingEnabled() && !Train->IsDocked() && !IsWaiting(State) && State->Speed < 100.f
 			&& State->StoppedSeconds >= ATTuning::DeadlockWaitSeconds && State->GhostUntil < 0.0;
 	};
 	TMap<const FATTrafficTrain*, TArray<FString>> BehindOf;

@@ -793,12 +793,15 @@ bool AATTrafficSubsystem::CanEnter(FATTrafficTrain& Self, const FResourceKey& Ke
 		if (Leave >= 0.f && ClearsInTime(Self, Other, Leave, At, !bHeldBefore))
 		{
 			Self.FollowedTrains.Add(Other.Train);
+			Self.ClearingTrains.Add(Other.Train);
 			mClearInTimeGrants += bHeldBefore ? 0 : 1;
 			continue;
 		}
-		// Given it before as that train was sure to be out in time, no longer sure to be out before this train gets there,
-		// and this train past stopping short of it: it goes on, and the grant reports the miss.
-		if (Leave >= 0.f && bHeldBefore && bCommitted && Other.GhostUntil < 0.0)
+		// Given it at the last grant as that train was sure to be out in time, no longer sure to be out before this train
+		// gets there, and this train past stopping short of it: it goes on, and the grant reports the miss. Held from a
+		// pass-through, or able to stop, it is refused as any other.
+		if (Leave >= 0.f && bHeldBefore && Self.WasClearing.Contains(Other.Train) && GetStoppingDistance(Self, Self.Speed) >= At - GetStopDistance()
+			&& Other.GhostUntil < 0.0)
 		{
 			Self.FollowedTrains.Add(Other.Train);
 			Self.ClearMissedBy = Other.Train;
@@ -1336,6 +1339,8 @@ void AATTrafficSubsystem::GrantFromPlan(FATTrafficTrain& State, double Now)
 	const TSet<int32> HeldCrossings = State.ClaimedCrossings;
 	State.Claims.Reset();
 	State.FollowedTrains.Reset();
+	State.WasClearing = MoveTemp(State.ClearingTrains);
+	State.ClearingTrains.Reset();
 	State.ClearMissedBy = nullptr;
 	State.BlockedBy = nullptr;
 	State.BlockedReason.Reset();

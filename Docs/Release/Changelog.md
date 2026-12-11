@@ -1,5 +1,25 @@
 # Changelog
 
+## 3.5.0 (beta)
+
+- **Less work for the server.** The checks behind every grant looked at every train for every track, switch and
+  crossing; they now look only at the trains that hold it. Routes are indexed only when they change, train names are
+  worked out once a frame, the follow distance walks a train's path once, and telemetry is written on a worker thread.
+  Decisions are the same as before. Auto Trains was about 8 % of a busy server's frame time, so expect a smaller share,
+  not a faster server overall.
+- **Jams clear again.** 3.4.0 stopped trains that were held where they stand from passing through after the safeguard's
+  wait, and networks locked up into large jams. That's reverted. A train stuck behind a parked train (self-driving off,
+  not docked) now passes it after the safeguard's wait even when the parked train stands in a station; before, it
+  waited for good. A train passing through now carries on until it is clear of every other train, so two trains are no
+  longer left standing inside each other.
+- **No more log storms.** A train passing through other trains could write hundreds of thousands of "CROSSING" warnings
+  in a minute. Each problem is now logged once, then at most once a minute while it lasts.
+- **Own log file.** Auto Trains now writes its full log to `Saved/Logs/AutoTrains/AutoTrains.log` (rolled at 64 MB,
+  four files kept). The game's log keeps only the first line of warnings and errors, settings and commands.
+- **Derailments are logged** ("DERAILED"), with where the train was, how fast, and whether trains were passing through
+  each other or a switch was set close to another train just before.
+- The log has a new line every minute, "game thread", with how many milliseconds each part of Auto Trains took.
+
 ## 3.4.1 (beta)
 
 - **Detailed log no longer fills the disk.** The telemetry CSV it writes was one file per session with no limit, and a

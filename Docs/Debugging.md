@@ -2,11 +2,18 @@
 
 ## Logs
 
-The game log is `%LOCALAPPDATA%\FactoryGame\Saved\Logs\FactoryGame.log`. Filter for `LogAutoTrains`.
+Since 3.5.0 Auto Trains writes its own log, `Saved/Logs/AutoTrains/AutoTrains.log` next to the game's
+(`%LOCALAPPDATA%\FactoryGame\Saved\Logs\` on a client, `FactoryGame/Saved/Logs/` on a dedicated server). Every Auto
+Trains line goes there in full. It starts fresh each session; the last sessions' files are `AutoTrains-1.log` to
+`AutoTrains-3.log`, and a file is also rolled on at 64 MB, so the four files never hold more than 256 MB. The game's log
+(`FactoryGame.log`, filter `LogAutoTrains`) gets only the first line of warnings and errors (with "(more in
+AutoTrains.log)" when there is more) and the Display lines:
 
-- startup: `Auto Trains module starting`, `Hooks installed`
-- every `/at` command and its result
-- while logging: `Control hook: <n> calls in 10 s, <us> us each`
+- startup: `Auto Trains module starting; the full log is in <path>`, `Hooks installed`
+- settings, every `/at` command and its result, telemetry started and stopped
+
+`AutoTrains.log` also has, among the rest, `Control hook: <n> calls in 10 s, <us> us each` and the per-minute
+`planner:` summaries.
 
 ## Traffic
 
@@ -1190,6 +1197,87 @@ About 35 plans failed per minute in normal running.
 
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
+
+## 3.5.0: server cost, the CROSSING log storm, gridlock after 3.4.0, own log file
+
+IB server, 2026-12-11 08:30 to 09:20 UTC (AT 3.4.1, 88 trains, about 64 driving), measured with TickProfiler: the server
+ran 9.2 Hz against 30, game-thread bound (about 1,000 ms of work a second). `ATTrafficSubsystem` 61 ms/s (worst frame
+467 ms, the first plan at load), `ATControlSubsystem` 6.5 ms/s (telemetry), and the control hook (`AfterTickAtc`, inside
+`BP_RailroadSubsystem_C`'s 26.8 ms/s) 5.5 to 24.5 ms/s by its own `Control hook` line. Auto Trains is about 8 % of the
+server's frame: at zero cost the server would run about 10 Hz instead of 9.2.
+
+**Where the game-thread time went** (from the code; the per-section line below measures it from now on):
+
+- The overlap checks after the grants built `NameOf(A) + "|" + NameOf(B)` for every driving train against every train,
+  every update (about 5,700 pairs and 11,000 train-name look-ups, each an FText to FString and a hash of a long name).
+- `CanEnter` asked every train whether it holds the track, switch or crossing zone (`HoldsTrack` walks the claims), for
+  every resource of every grant: about 40 resources x 88 trains x 64 trains an update. `UpdateFollowLeaders` and
+  `FindVehicleWithin` did the same over all trains.
+- Every route was indexed again every update (`IndexRoute`), whether it had changed or not.
+- Per train per tick, `GetFollowLimit` walked the path from the start for every route step (`GetJunctionUnder` calling
+  `GetDistanceToTrackStart`), and walked the whole route against each crossing or merging leader's claims.
+- `UpdateFollowLeaders` compared a leader's whole route with this train's whole route, step by step.
+- Telemetry (on with Detailed log) joined and wrote its rows on the game thread every 2 s.
+
+**Changes (same decisions, fewer look-ups):**
+
+- Holder index (`IndexHolders`, `AddHolders`, `GetHolders`): built once an update from every train's occupied and
+  claimed tracks, switches and crossing zones, and the trains with a vehicle on each track; a train's new claims are
+  added after its grant, so the index holds every train that may hold a resource (more than do: `HoldsTrack`,
+  `HoldsJoint`, `HoldsCrossing` still decide). `CanEnter`, `UpdateFollowLeaders`, `FindVehicleWithin` and the overlap
+  checks look at those trains only, in `mTrains` order (`FATTrafficTrain::Order`), so every decision and its tie-break
+  is the one the pass over all trains made.
+- Routes are indexed when read and only when their tracks or exits changed (`RouteHash`, `RouteHashSteps`; all again
+  when the conflict model is renumbered). `RouteExitsOf` (which ends of each track the route leaves through) answers
+  "does the leader come the other way over this route".
+- `GetJunctionUnder` walks the path once (first time each track comes up, as `GetDistanceToTrackStart` has it).
+  `GetFollowLimit` finds the first route step a merging or crossing leader holds anything at from the route's indexes.
+- Train names are worked out once a frame for all trains (`ATTrainName`).
+- Telemetry rows are joined and written on a worker (`mTelemetryPipe`, in order); the file size is counted, not asked.
+- Per-minute line `planner: game thread, last 60 s, ms per second: reading trains, applying plans, grants, checks,
+  starting a cycle, after the planner`; the control hook keeps its `Control hook` line.
+- Not moved to workers: the grants read live trains and set their authority every update, and once indexed the checks
+  cost microseconds; copying the state to a worker would cost more than the work.
+
+**The CROSSING log storm** (09:09 to 09:10 UTC: 105,634 `planner: CROSSING` warnings, an 820 MB log in two minutes,
+`ATTrafficSubsystem` at 200 to 416 ms/s): after a DEADLOCK, trains passing through stood on each other's crossing zones.
+The CROSSING check didn't skip trains passing through (CHECK FAILED and CROSSING ENTRY do), and its once-a-pair memory
+was emptied whenever it passed 500 keys (2,320 then), so every pair was logged again four times a second with its
+multi-line details. Now both checks (`CheckConflicts`) skip trains passing through and log each kind, pair and place once,
+then at most once a minute while it lasts, with how often it was seen since (`IsConflictLogDue`, forgotten 10 min after
+its last line).
+
+**Gridlock after 3.4.0.** From 3.3.0 to 3.4.x the IB logs went from about 24 DEADLOCK lines an hour to about 900, and CHECK
+FAILED from 36 to about 1,200 (Trains session's count). In this log:
+
+- The deadlock cycles' members were mostly trains held in place with no plan ("its plan has no slot there yet") and
+  trains whose plan waits behind them ("moves off in an unknown time"). 3.4.0 stopped `PassHeldTrains` from counting
+  such trains (held in place, or not planned yet). In 3.3.0 that rule passed them through after 5 s when what held them
+  moved on or nothing did, about 570 times an hour; without it the jams stood until they formed a cycle. The 3.4.0
+  change is reverted: they count from their stand again. Held in place by a train ahead the same way that moves no
+  longer happens (`FindStandingWithin`, 3.4.0), so the passes through moving leaders that change was after don't
+  return.
+- A train queued behind a train nobody drives (parked, self-driving off) that stood on a station's track was never
+  passed: `IsUndriven` and `IsIdle` left out trains in a station ("a stop on purpose"). Not docked and not driven, it
+  never leaves; it now holds the queue like any other (BLOCKED or IDLE, then PASSED THROUGH after the safeguard's wait).
+  Such a train can be any player's parked train, with or without SmartTrains.
+- CHECK FAILED was mostly two trains both standing on one track or switch ("now this one: on it, holds it ... that one:
+  on it, holds it"): bodies left inside each other when a pass-through ended (including the unjam window at load
+  ending for every train at once). A pass-through now ends only once the train's body is clear of junctions and of
+  every other train's body (`EndPassThroughs`), or `GhostClearSeconds` (60 s) past its limit.
+- `CLEAR IN TIME MISSED` (3 in this log): two came at the moment the unjam window ended, from tracks held during the
+  pass-through, and one from a standing train counted as past stopping short because the zone was on its committed route
+  step. A miss now needs a grant made under clear in time at the last update (`ClearingTrains`, `WasClearing`) and a
+  train that can't stop short of the zone (`GetStoppingDistance` at its speed against the distance there).
+
+**Derailments** (the user's 2026-12-11 ~09:10 UTC near No Man's Land HOR Out 2, phase-through on, no line): a train
+that derailed since the last update is logged as `traffic: DERAILED:` and in `faults.log`, with where its vehicles were,
+its speed, whether it was passing through or in an unjam window, the trains passing through each other in the last 10
+s, and the switches set within 12 m of another train in the last 60 s ("which the game wouldn't").
+
+**Watch:** the `planner: game thread` line (before: about 15 ms an update, 3 to 4 updates a second), TickProfiler's
+`ATTrafficSubsystem` and `ATControlSubsystem`, the `Control hook` line, PASSED THROUGH, DEADLOCK and CHECK FAILED lines
+an hour, `CLEAR IN TIME MISSED` (none), `DERAILED`.
 
 ## 3.4.0: junction flow: the grant follows the plan, junctions given from reachable speed, clear in time
 

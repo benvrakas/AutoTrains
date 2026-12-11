@@ -129,6 +129,10 @@ struct FATTrafficTrain
 	// Trains this one counted as moving out of its way when it claimed track they hold. Apart from trains ahead of it
 	// the same way, only these lead it.
 	TSet<TWeakObjectPtr<AFGTrain>> FollowedTrains;
+	// Trains this one was given a resource behind as they were sure to be out of it in time (clear in time): at this
+	// grant, and at the last one.
+	TSet<TWeakObjectPtr<AFGTrain>> ClearingTrains;
+	TSet<TWeakObjectPtr<AFGTrain>> WasClearing;
 	// The train leaving a resource this train can no longer stop short of that is no longer sure to be out of it in time;
 	// set by the grant, handled after it.
 	TWeakObjectPtr<AFGTrain> ClearMissedBy;
@@ -506,6 +510,8 @@ private:
 	void UpdateAuthority(FATTrafficTrain& State) const;
 	void RefreshClaimedJoints(FATTrafficTrain& State) const;
 	void LogDeadlocks();
+	// Ends each pass-through that is done, once the train is clear of junctions and of other trains' bodies.
+	void EndPassThroughs(double Now);
 	// DERAILED warning and fault line for Train, which derailed since the last update; Was is its state at that update.
 	void LogDerailment(const FATTrafficTrain& Was, const AFGTrain* Train, double Now);
 	// The beta safeguard's main rule: a managed train that has stood held up PassAfterSeconds past when its plan had it

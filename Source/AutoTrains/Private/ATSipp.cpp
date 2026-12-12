@@ -1655,6 +1655,7 @@ namespace
 					// only clear later by waiting, so those stay hopeless.
 					const bool bOpenHopeless = bHopeless;
 					double NextWindow = -ATSippNever;
+					int32 NextBy = INDEX_NONE;
 					bool bNoWindow = false;
 					for (int32 New = 0; New < News.Num(); ++New)
 					{
@@ -1674,7 +1675,11 @@ namespace
 								&& !GapAt(News[New].Resource, News[New].Exit, News[New].Via, Gaps[New].ClearHi, After, Retry, By, bByRank, News[New].EnterAt <= ForcedReach, Group != INDEX_NONE)
 								&& !IsNever(Retry) && Retry > From)
 							{
-								NextWindow = FMath::Max(NextWindow, Leave + (Retry - From) + 1e-3);
+								if (Leave + (Retry - From) + 1e-3 > NextWindow)
+								{
+									NextWindow = Leave + (Retry - From) + 1e-3;
+									NextBy = Gaps[New].HiBy;
+								}
 							}
 							else
 							{
@@ -1698,7 +1703,11 @@ namespace
 							return;
 						}
 						bFits = false;
-						Later = FMath::Max(Later, NextWindow);
+						if (NextWindow > Later)
+						{
+							Later = NextWindow;
+							Cause = NextBy;
+						}
 					}
 				}
 				if (!bFits)

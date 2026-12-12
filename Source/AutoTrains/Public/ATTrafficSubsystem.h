@@ -599,6 +599,8 @@ private:
 	// Rebuilds the conflict model for every track in the world: switch joints (three or more tracks meeting) and the
 	// game's overlapping tracks, made symmetric, that don't share a switch joint (crossings).
 	void RebuildConflicts();
+	// A hash of every track and what each of its ends connects to: it changes when the network is built on.
+	uint32 GetNetworkFingerprint() const;
 
 	bool HoldsTrack(const FATTrafficTrain& State, const AFGBuildableRailroadTrack* Track) const;
 	static bool HoldsJoint(const FATTrafficTrain& State, int32 Joint);
@@ -923,6 +925,8 @@ private:
 	double mPlanSeconds = 0.0;
 	double mPlanSummaryAt = 0.0;
 	double mPlanSlowLoggedAt = -1e9;
+	// The trains described by the last wait dump: what they waited for then and when. [world seconds]
+	TMap<FObjectKey, TPair<FString, double>> mWaitDumped;
 	double mWaitDumpAt = 0.0;
 	// CHECK FAILED and CROSSING lines by kind, train pair and place: when each was last logged (world seconds) and how many
 	// updates it was seen since, so each is logged once and then at most once a minute while it lasts.
@@ -1008,15 +1012,22 @@ private:
 	TMap<const UFGRailroadTrackConnectionComponent*, float> mFoulOf;
 	TMap<int32, float> mJointFoul;
 	double mConflictsBuiltAt = -1e9;
+	// The network fingerprint the conflict model was built from, and when it was last compared. [platform seconds]
+	uint32 mNetworkFingerprint = 0;
+	double mNetworkCheckedAt = -1e9;
 	// mConflictsBuiltAt as of the last traffic update.
 	double mConflictsSeenAt = -1e9;
 	// Set when a track missing from the conflict model was looked up.
 	mutable bool mConflictsStale = false;
 	// Deadlocks going on, by their trains' names: when each was first and last seen (world seconds).
+	// When a stall was first and last seen, and when its first train's plan moved off as seen at DepartAt (-1 none).
+	// [world seconds]
 	struct FDeadlockSeen
 	{
 		double First = 0.0;
 		double Last = 0.0;
+		double Depart = -1.0;
+		double DepartAt = 0.0;
 	};
 	TMap<FString, FDeadlockSeen> mDeadlocks;
 };

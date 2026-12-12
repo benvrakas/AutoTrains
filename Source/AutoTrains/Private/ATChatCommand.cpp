@@ -326,7 +326,22 @@ EExecutionStatus AATChatCommand::ExecuteCommand_Implementation(UCommandSender* S
 			Sender->SendChatMessage(TEXT("Auto Trains: traffic subsystem missing."), FLinearColor::Red);
 			return EExecutionStatus::UNCOMPLETED;
 		}
-		const float Seconds = Arguments.Num() == 2 ? FMath::Clamp(FCString::Atof(*Arguments[1]), 10.f, 600.f) : 60.f;
+		// The window's length: 60 s, or the seconds given, 10 to 600; a time outside that range is said and moved into it.
+		float Seconds = 60.f;
+		if (Arguments.Num() == 2)
+		{
+			if (!Arguments[1].IsNumeric())
+			{
+				Sender->SendChatMessage(TEXT("Auto Trains: /at unjam takes a time in seconds, 10 to 600 (for example /at unjam 120); with none it lasts 60 s."), FLinearColor::Red);
+				return EExecutionStatus::BAD_ARGUMENTS;
+			}
+			const float Asked = FCString::Atof(*Arguments[1]);
+			Seconds = FMath::Clamp(Asked, 10.f, 600.f);
+			if (Seconds != Asked)
+			{
+				Sender->SendChatMessage(FString::Printf(TEXT("Auto Trains: %s s is outside 10 to 600 s; using %.0f s."), *Arguments[1], Seconds), FLinearColor::Yellow);
+			}
+		}
 		Sender->SendChatMessage(Traffic->UnjamAll(Seconds));
 		return EExecutionStatus::COMPLETED;
 	}

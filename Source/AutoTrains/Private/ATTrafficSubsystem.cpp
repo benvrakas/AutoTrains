@@ -39,6 +39,10 @@ namespace
 	constexpr double GhostMaxSeconds = 120.0;
 	// A pass-through still on a junction or inside another train at its limit goes on at most this much longer. [s]
 	constexpr double GhostClearSeconds = 60.0;
+	// How long a train with no train to wait for is watched before a plan departure that keeps moving away by at least
+	// RecedeShare of the time passed lets it pass through what is in its way. [s]
+	constexpr double RecedeWatchSeconds = 60.0;
+	constexpr double RecedeShare = 0.5;
 	// How long a train stands (not docked) before the STANDING lines name it, and how often they are written. [s]
 	constexpr double StandingLogSeconds = 300.0;
 	// Tracks the two vehicles of the last contact let through were on, and the trains on them at the next update.
@@ -446,9 +450,18 @@ void AATTrafficSubsystem::UpdateTraffic(float DeltaSeconds)
 {
 	const double Now = FPlatformTime::Seconds();
 	const double ReadBegin = Now;
-	if (Now - mConflictsBuiltAt > ATTuning::TrackRefreshSeconds || (mConflictsStale && Now - mConflictsBuiltAt > ConflictRebuildMinSeconds))
+	// The conflict model is rebuilt when a lookup found it out of date, and when the network was built on.
+	if (mConflictsStale && Now - mConflictsBuiltAt > ConflictRebuildMinSeconds)
 	{
 		RebuildConflicts();
+	}
+	else if (Now - mNetworkCheckedAt > ATTuning::TrackRefreshSeconds)
+	{
+		mNetworkCheckedAt = Now;
+		if (GetNetworkFingerprint() != mNetworkFingerprint)
+		{
+			RebuildConflicts();
+		}
 	}
 	// Rebuilt since the last update, here or when traffic control came on: the crossings are numbered anew.
 	const bool bRenumbered = mConflictsBuiltAt != mConflictsSeenAt;
@@ -2203,6 +2216,28 @@ void AATTrafficSubsystem::LogDeadlocks()
 			Chain.Add(Root);
 			GhostThrough(Chain, Now - Seen->First, false);
 		}
+		// Held with no train to wait for by a plan whose departure moves away as fast as time passes (bookings that keep
+		// pushing each other later, Docs/Debugging.md, "3.5.1"): passes through the same way.
+		if (Root->PlanDepart < 0.0)
+		{
+			Seen->Depart = -1.0;
+		}
+		else if (Seen->Depart < 0.0)
+		{
+			Seen->Depart = Root->PlanDepart;
+			Seen->DepartAt = Now;
+		}
+		const double Watched = Now - Seen->DepartAt;
+		if (!bParked && !bIdle && mSettings.bGhostDeadlocks && Root->GhostUntil < 0.0 && Watched >= FMath::Max<double>(RecedeWatchSeconds, mSettings.PassAfterSeconds)
+			&& Seen->Depart >= 0.0 && Root->PlanDepart >= 0.0 && Root->PlanDepart - Seen->Depart >= Watched * RecedeShare)
+		{
+			AT_LOG(Warning, TEXT("traffic: STUCK PASSED THROUGH: %s passes what is in its way after %.0f s: its plan moved off in %.0f s when first seen, now in %.0f s (%s)"),
+				*TrainName(Root->Train.Get()), Watched, Seen->Depart - Seen->DepartAt, Root->PlanDepart - Now, *Root->BlockedReason);
+			TArray<const FATTrafficTrain*> Chain;
+			Chain.Add(Root);
+			GhostThrough(Chain, Watched, false);
+			Seen->Depart = -1.0;
+		}
 		if (!bNew)
 		{
 			continue;
@@ -2356,6 +2391,37 @@ AATTrafficSubsystem::FRouteSpeed AATTrafficSubsystem::GetFleetRouteSpeed() const
 	Fleet.Accel = Median(Accels);
 	Fleet.Brake = Median(Brakes);
 	return Fleet;
+}
+
+uint32 AATTrafficSubsystem::GetNetworkFingerprint() const
+{
+	uint32 Hash = 0;
+	int32 Count = 0;
+	for (TActorIterator<AFGBuildableRailroadTrack> It(GetWorld()); It; ++It)
+	{
+		const AFGBuildableRailroadTrack* Track = *It;
+		if (!IsValid(Track))
+		{
+			continue;
+		}
+		++Count;
+		uint32 TrackHash = GetTypeHash(Track);
+		for (int32 End = 0; End < 2; ++End)
+		{
+			const UFGRailroadTrackConnectionComponent* Connection = Track->GetConnection(End);
+			if (!Connection)
+			{
+				continue;
+			}
+			for (const UFGRailroadTrackConnectionComponent* Facing : Connection->GetConnections())
+			{
+				TrackHash = HashCombineFast(TrackHash, GetTypeHash(Facing) + End);
+			}
+		}
+		// Summed, so the order the actors are visited in doesn't matter.
+		Hash += TrackHash;
+	}
+	return HashCombineFast(Hash, GetTypeHash(Count));
 }
 
 void AATTrafficSubsystem::RebuildConflicts()
@@ -2594,7 +2660,9 @@ void AATTrafficSubsystem::RebuildConflicts()
 		}
 	}
 	BuildSearchGraph(Tracks, JointCount);
+	mNetworkFingerprint = GetNetworkFingerprint();
 	mConflictsBuiltAt = FPlatformTime::Seconds();
+	mNetworkCheckedAt = mConflictsBuiltAt;
 	mConflictsStale = false;
 	AT_LOG(Log, TEXT("traffic: conflict model rebuilt: %d tracks, %d switch joints (longest fouling zone %.0f m), %d crossings, %d overlapping pairs that don't cross, %.1f ms"),
 		Tracks.Num(), JointCount, LongestFoul / 100.f, mCrossingCount, Clear, (mConflictsBuiltAt - Begin) * 1000.0);

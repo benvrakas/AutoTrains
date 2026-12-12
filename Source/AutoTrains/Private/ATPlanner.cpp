@@ -29,6 +29,10 @@ namespace
 	// Trains that waited longer than WaitDumpSeconds are described in the log every WaitDumpInterval. [s]
 	constexpr double WaitDumpSeconds = 60.0;
 	constexpr double WaitDumpInterval = 30.0;
+	// A train whose wait is unchanged is described again only after this long; a place lists at most this many bookings.
+	// [s]
+	constexpr double WaitDumpRepeatSeconds = 300.0;
+	constexpr int32 WaitDumpBookings = 12;
 	// A train slower than this whose follow limit leaves it less than this is named as held by its leader. [cm/s] [cm]
 	constexpr float FollowStuckSpeed = 50.f;
 	constexpr float FollowStuckDistance = 3000.f;
@@ -2573,15 +2577,27 @@ void AATTrafficSubsystem::ApplyPlan(FATTrafficTrain& State, const FATSippCycle& 
 				break;
 			}
 			FString Others;
+			int32 Shown = 0;
+			int32 Hidden = 0;
 			for (const FATSippBooking& Booking : Cycle.Table.ByResource[Resource])
 			{
 				if (Booking.Owner == Slot || !Cycle.Trains.IsValidIndex(Booking.Owner))
 				{
 					continue;
 				}
+				if (Shown >= WaitDumpBookings)
+				{
+					++Hidden;
+					continue;
+				}
+				++Shown;
 				Others += FString::Printf(TEXT("%s%s (%s, rank %d) %s to %s%s%s%s"), Others.IsEmpty() ? TEXT("") : TEXT(", "), *NameOf(TrainOf(Booking.Owner)),
 					KindName(Booking.Kind), Cycle.Trains[Booking.Owner].Rank, *TimeText(Booking.Enter), *TimeText(Booking.Clear), Booking.bLocked ? TEXT(" locked") : TEXT(""),
 					Booking.bHeld ? TEXT(" held") : TEXT(""), Booking.bCommitted ? TEXT(" committed") : TEXT(""));
+			}
+			if (Hidden > 0)
+			{
+				Others += FString::Printf(TEXT(" and %d more"), Hidden);
 			}
 			Places += FString::Printf(TEXT("%s%s: %s"), Places.IsEmpty() ? TEXT("") : TEXT("; "), *Name(Resource), Others.IsEmpty() ? TEXT("nobody else") : *Others);
 		}
@@ -2812,13 +2828,26 @@ void AATTrafficSubsystem::UpdatePlannedTraffic(float DeltaSeconds)
 	if (Now >= mWaitDumpAt)
 	{
 		mWaitDumpAt = Now + WaitDumpInterval;
+		TMap<FObjectKey, TPair<FString, double>> Dumped;
 		for (const FATTrafficTrain* State : Driving)
 		{
-			if (State->WaitingSeconds > WaitDumpSeconds)
+			if (State->WaitingSeconds <= WaitDumpSeconds)
+			{
+				continue;
+			}
+			const FObjectKey Key(State->Train.Get());
+			const TPair<FString, double>* Last = mWaitDumped.Find(Key);
+			if (!Last || Last->Key != State->BlockedKey || Now - Last->Value >= WaitDumpRepeatSeconds)
 			{
 				LogWaitDump(*State, Now);
+				Dumped.Add(Key, {State->BlockedKey, Now});
+			}
+			else
+			{
+				Dumped.Add(Key, *Last);
 			}
 		}
+		mWaitDumped = MoveTemp(Dumped);
 	}
 
 	// The next planning cycle, once the last one is in.
@@ -2931,8 +2960,13 @@ void AATTrafficSubsystem::LogWaitDump(const FATTrafficTrain& State, double Now) 
 	{
 		if (const TArray<FBooking>* Bookings = mBookings.Find(At))
 		{
-			for (const FBooking& Booking : *Bookings)
+			if (Bookings->Num() > WaitDumpBookings)
 			{
+				Lines += FString::Printf(TEXT("\n    %s: %d bookings, the first %d:"), *ResourceName(At.Track, At.Joint, At.Crossing), Bookings->Num(), WaitDumpBookings);
+			}
+			for (int32 Index = 0; Index < FMath::Min(Bookings->Num(), WaitDumpBookings); ++Index)
+			{
+				const FBooking& Booking = (*Bookings)[Index];
 				FATTrafficTrain* const* Other = mStateOf.Find(Booking.Owner);
 				Lines += FString::Printf(TEXT("\n    %s: %s %s-%s s%s%s%s, kind %d; %s"), *ResourceName(At.Track, At.Joint, At.Crossing), *NameOf(Booking.Owner), *SecondsText(Booking.Enter - Now),
 					*SecondsText(Booking.Clear - Now), Booking.bLocked ? TEXT(" locked") : TEXT(""), Booking.bHeld ? TEXT(" held") : TEXT(""),

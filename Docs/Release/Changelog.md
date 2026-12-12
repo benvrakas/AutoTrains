@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.5.1 (beta)
+
+- **A full roundabout no longer stays full.** Trains at the head of a roundabout's queues could stand nose-first in each
+  other's way out, each planning to leave after the other, and push each other's departure later every few seconds,
+  for hours. Their waits named no train, so the deadlock safeguard never saw them, and only `/at unjam` cleared the
+  ring. The waits now name the train they are behind, so the safeguard passes one through as in any other deadlock,
+  and a train whose departure keeps moving away passes through what is in its way after a minute (logged as
+  "STUCK PASSED THROUGH").
+- **Smaller log in a jam.** A jam of 60 trains wrote about 5 MB of wait descriptions a minute, so the log kept only
+  half an hour. A waiting train is now described again only when what it waits for changes, or every 5 minutes, and
+  long lists of bookings are cut to 12.
+- **Less work for the server:** the map of switches and crossings is rebuilt only when tracks are built or removed,
+  not every 30 seconds.
+- `/at unjam` says so when the time given isn't a number or is outside 10 to 600 seconds.
+
 ## 3.5.0 (beta)
 
 - **Less work for the server.** The checks behind every grant looked at every train for every track, switch and

@@ -1198,6 +1198,50 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 3.5.1: a roundabout that filled and stayed full; the WAIT log flood
+
+The IB server on 3.5.0 + SmartTrains 0.92.0, 2026-12-11 21:18 UTC to 12-12 22:58 UTC (88 trains). The first four hours
+were healthy (DEADLOCK 4-56 lines an hour, CHECK FAILED about 20 an hour). From 12-12 00:57 UTC one roundabout filled
+and never cleared: ring tracks 2146535794-809 (built together), switches 564/565/569/572/573/575, crossings 381/383,
+exits onto tracks 2146487009, 2146504586 and 2146521055. At 21:29 UTC 71 trains stood, about 60 of them in or at the
+ring, the oldest for 72,173 s; most were held in place ("plan none, held in place") behind the train ahead. The three
+switches 565/569/575 had 53,000 of the day's 69,700 CHECK FAILED lines. `/at unjam 600` (21:36 UTC) emptied the ring;
+it was full again an hour after the window ended.
+
+What held the ring: the trains at the head of each queue stood with their fronts in the exit switches' zones (their
+passes there locked) and waited "for ? at the end of track 2146487009". Their plans' departure moved away about 70
+times faster than the clock (738 s at 01:15 UTC, 537,303 s at 21:36): two standing trains whose locked bookings are
+each in the other's way each planned into "the window after" the other's booking, every cycle, so each pushed the
+other later. The SIPP wait that came from that path (`Move`: the tail can't clear before the next booking, so leave
+for the window after it) named no train (`Cause` was set only by `GapAt` and the early-clear check), so:
+
+- the wait read "waits for ?", the stall walk saw no chain past it, and the head was logged as STUCK (no train to wait
+  for), which only asks for a reroute;
+- the deadlock safeguard passes through only a ring of named waits or a train held by a parked or idle one, so nothing
+  ever moved the heads, and the held trains behind them (booked where they stand until never) stayed.
+
+Changes:
+- `Move` names the train whose booking a next-window wait is behind (`NextBy`, the gap's `HiBy`), so two heads waiting
+  on each other are a ring the deadlock detector sees and the safeguard passes one through (as any other deadlock).
+- A STUCK head (no train named) whose plan departure moves away by at least half the time watched over a minute
+  (`RecedeWatchSeconds`, `RecedeShare`) passes through what is in its way like a train held by an idle one:
+  `traffic: STUCK PASSED THROUGH` with the departure when first seen and now. A fixed far departure (a docked train
+  leaving later) comes closer as time passes and doesn't count.
+- The wait dump (`planner: WAIT`, every 30 s for every train waiting over 60 s) wrote each train's place with every
+  booking there and a description of each owner: about 5,000 lines (5 MB) a minute in this jam, so the 256 MB of
+  AutoTrains.log held 30 minutes and the jam's start was only in FactoryGame.log. A train is now described again only
+  when what it waits for changes or after 5 minutes, and a place lists at most 12 bookings ("N bookings, the first
+  12"). STUCKPLAN lines (up to 178 KB each) list at most 12 other bookings per place.
+- The conflict model was rebuilt every 30 s on the game thread (median 33 ms, max 74 ms; 88 rebuilds in 48 min on an
+  unchanged network). It is now rebuilt only when a cheap fingerprint of the network (each track and what its ends
+  connect to) changes, or when a lookup finds it out of date (`mConflictsStale`, as before).
+- `/at unjam <seconds>`: a time that isn't a number is refused with the usage; one outside 10-600 s is said and moved
+  into range (before, `/at unjam two` quietly ran 10 s).
+
+What to watch next on IB: `STUCK PASSED THROUGH` and `DEADLOCK PASSED THROUGH` lines at the ring tracks above, whether
+held trains there ever stand for more than a few minutes, and whether STUCK heads with "moves off in" growing still
+appear (they shouldn't: either they are named now or the safeguard moves them).
+
 ## 3.5.0: server cost, the CROSSING log storm, gridlock after 3.4.0, own log file
 
 IB server, 2026-12-11 08:30 to 09:20 UTC (AT 3.4.1, 88 trains, about 64 driving), measured with TickProfiler: the server

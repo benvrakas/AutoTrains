@@ -1220,6 +1220,12 @@ its front is nearer the switch than the other train's. A train across the joint 
 on, or routed onto, a track after it) still holds it. A standing train gets its switch set when it moves again, like
 any train ahead of a switch.
 
+Result on D: (same save and setting, 03:08-03:49 UTC 12-13): trains standing in the ring fell from 35 (ten minutes
+in) to 7 at the end, no train lapped it, and ST dockings were 216 (3.5.1: 78, 3.5.2: 81; 76 in the busiest ten
+minutes). Left: four trains on 2146535808 stood the whole run, inside each other since the 60 s load unjam ended
+(34 ended "still inside another train"). WRONG SWITCH rose to 376, mostly in the first 20 minutes and at the ring's
+three exits, with no LOST path; trains now reach the switches far more often.
+
 ## 3.5.2: the unjam that refilled the ring; the waits 3.5.1 still left unnamed
 
 Tests of 3.5.1 on the D: server with the jammed IB save (`jam-ib-2026-12-12.sav`, 22:58 UTC), 40 minutes each on 3.5.0

@@ -363,6 +363,7 @@ namespace
 		int32 SearchLeavingLater(const TArray<int32>& InRoute, bool bInFree, bool bInGoalAtEnd)
 		{
 			DepartFloor = 0.0;
+			DepartBy = INDEX_NONE;
 			SearchedStates = 0;
 			bHitBudget = false;
 			BestBlockedBy = INDEX_NONE;
@@ -375,6 +376,7 @@ namespace
 			for (int32 Pass = 0; Pass < DepartPasses; ++Pass)
 			{
 				LaterDepart = ATSippNever;
+				LaterBy = INDEX_NONE;
 				Final = Search(InRoute, bInFree, bInGoalAtEnd);
 				SearchedStates += States.Num();
 				if (Final != INDEX_NONE)
@@ -397,6 +399,7 @@ namespace
 					break;
 				}
 				DepartFloor = LaterDepart;
+				DepartBy = LaterBy;
 			}
 			return Final;
 		}
@@ -449,17 +452,18 @@ namespace
 			TraceNote(TEXT("window after: entered/retry"), Index, Open.Resource, Entered, Retry);
 			if (Retry > Entered)
 			{
-				NoteLater(Index, Leave, Retry - Entered + 1e-3);
+				NoteLater(Index, Leave, Retry - Entered + 1e-3, Open.Gap.HiBy);
 			}
 		}
 
-		// A move from state Index leaving at Leave would fit only Delta seconds later, and the train may not wait there: the
-		// plan may leave that much later from where the train stands.
-		void NoteLater(int32 Index, double Leave, double Delta)
+		// A move from state Index leaving at Leave would fit only Delta seconds later, for By's booking, and the train may not
+		// wait there: the plan may leave that much later from where the train stands.
+		void NoteLater(int32 Index, double Leave, double Delta, int32 By)
 		{
-			if (Train.bStanding && Delta > 0.0 && !IsNever(Delta))
+			if (Train.bStanding && Delta > 0.0 && !IsNever(Delta) && DepartOf(Index, Leave) + Delta < LaterDepart)
 			{
-				LaterDepart = FMath::Min(LaterDepart, DepartOf(Index, Leave) + Delta);
+				LaterDepart = DepartOf(Index, Leave) + Delta;
+				LaterBy = By;
 			}
 		}
 
@@ -1111,7 +1115,7 @@ namespace
 				{
 					NoteBlock(Index, Open.Gap.LoBy, Open.Resource, false);
 					// Arriving that much later, the stay would fit: a standing train may leave later (it can't wait on the way).
-					NoteLater(Index, State.Leave, Open.Gap.ClearLo - Clear + 1e-3);
+					NoteLater(Index, State.Leave, Open.Gap.ClearLo - Clear + 1e-3, Open.Gap.LoBy);
 				}
 				bFits = bFits && Clear <= Open.Gap.ClearHi && Clear >= Open.Gap.ClearLo;
 			});
@@ -1558,14 +1562,16 @@ namespace
 			// way ("1.15.0", WaitsClear); elsewhere its plan drives through, and a standing train leaves later instead
 			// (SearchLeavingLater).
 			const bool bCanWait = State.bStopped && (!State.bHasStood || (State.Step >= 0 && CanStandAt(Index)));
-			const double Earliest = State.Step < 0 ? FMath::Max3(State.Arrive, Train.MinDepart, DepartFloor) : State.Arrive;
+			// Where it stands, the floor of a later search is a wait for the train whose booking set it.
+			const double Ready = State.Step < 0 ? FMath::Max(State.Arrive, Train.MinDepart) : State.Arrive;
+			const double Earliest = State.Step < 0 ? FMath::Max(Ready, DepartFloor) : Ready;
 			// Not moving off at all: it stands where it is.
 			if (IsNever(Earliest))
 			{
 				return;
 			}
 			double Leave = Earliest;
-			int32 Cause = INDEX_NONE;
+			int32 Cause = Earliest > Ready ? DepartBy : INDEX_NONE;
 			int32 Windows = 0;
 			for (int32 Shift = 0; Shift < MaxShifts && Windows < (bCanWait ? MaxWindows : 1); ++Shift)
 			{
@@ -1607,14 +1613,14 @@ namespace
 						{
 							if (bOnMove && !bCanWait && !IsNever(Retry) && !bFixed)
 							{
-								NoteLater(Index, Leave, Retry - From + 1e-3);
+								NoteLater(Index, Leave, Retry - From + 1e-3, By);
 								NoteRefusedWait(Index);
 							}
 							// A switch's fouling zone begins before the switch, so the move before this one entered it: leaving so
 							// much later enters it after the booking in the way (Docs/Debugging.md, "3.3.0").
 							else if (!bOnMove && !IsNever(Retry) && !bFixed && From > Cycle.Now)
 							{
-								NoteLater(Index, Leave, Retry - From + 1e-3);
+								NoteLater(Index, Leave, Retry - From + 1e-3, By);
 							}
 							return;
 						}
@@ -1697,7 +1703,7 @@ namespace
 						}
 						if (!bCanWait)
 						{
-							NoteLater(Index, Leave, NextWindow - Leave);
+							NoteLater(Index, Leave, NextWindow - Leave, NextBy);
 							NoteRefusedWait(Index);
 							++RejectedTail;
 							return;
@@ -1717,7 +1723,7 @@ namespace
 						TraceNote(bCanWait ? TEXT("no later window: leave/later") : TEXT("may not wait here: leave/later"), Index, INDEX_NONE, Leave, Later);
 						if (!bCanWait && Later > Leave && !IsNever(Later))
 						{
-							NoteLater(Index, Leave, Later - Leave);
+							NoteLater(Index, Leave, Later - Leave, Cause);
 							NoteRefusedWait(Index);
 						}
 						RejectedTail += Cause == INDEX_NONE ? 1 : 0;
@@ -1747,7 +1753,7 @@ namespace
 				Next.Arrive = Leave + Edge.TimeTo(Distance);
 				Next.Edge = Edge;
 				Next.bStopped = bStop;
-				Next.Cause = Leave > Earliest + MinWaitSeconds ? Cause : INDEX_NONE;
+				Next.Cause = Leave > Ready + MinWaitSeconds ? Cause : INDEX_NONE;
 				Next.OpenFirst = Opens.Num();
 				Next.NumOpen = News.Num();
 				uint32 Key = 0;
@@ -2178,6 +2184,9 @@ namespace
 		// departure a move found would fit at. [world s]
 		double DepartFloor = 0.0;
 		double LaterDepart = ATSippNever;
+		// The train whose booking set LaterDepart, and DepartFloor (INDEX_NONE: none known).
+		int32 LaterBy = INDEX_NONE;
+		int32 DepartBy = INDEX_NONE;
 		// SearchLeavingLater: states one search may make, states made over all its departures, whether one stopped at
 		// that limit, and the booking that ended the attempt that got furthest (its train, resource, by rank).
 		int32 StateBudget = 0;

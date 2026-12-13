@@ -41,6 +41,9 @@ struct FATVehicleSpot
 	// Position of the vehicle's centre along the track, and half the vehicle's length. [cm]
 	float Offset = 0.f;
 	float HalfLength = 0.f;
+	// The vehicle's centre in the world [cm] and the way it faces.
+	FVector Location = FVector::ZeroVector;
+	FVector Forward = FVector::ForwardVector;
 };
 
 // Fixed planning and control constants (once Mods menu settings).

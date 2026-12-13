@@ -39,6 +39,8 @@ namespace
 	constexpr double GhostMaxSeconds = 120.0;
 	// A pass-through still on a junction or inside another train at its limit goes on at most this much longer. [s]
 	constexpr double GhostClearSeconds = 60.0;
+	// Vehicles closer than this across their way are on the same track. [cm]
+	constexpr float OverlapAcross = 200.f;
 	// How long a train with no train to wait for is watched before a plan departure that keeps moving away by at least
 	// RecedeShare of the time passed lets it pass through what is in its way. [s]
 	constexpr double RecedeWatchSeconds = 60.0;
@@ -653,15 +655,23 @@ void AATTrafficSubsystem::EndPassThroughs(double Now)
 	{
 		return;
 	}
-	// Every vehicle by the track it is on.
-	TMap<const AFGBuildableRailroadTrack*, TArray<TPair<const FATTrafficTrain*, const FATVehicleSpot*>, TInlineAllocator<4>>> VehiclesOn;
+	// Every vehicle, with its train.
+	TArray<TPair<const FATTrafficTrain*, const FATVehicleSpot*>> AllVehicles;
 	for (const TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
 	{
 		for (const FATVehicleSpot& Vehicle : Pair.Value.Vehicles)
 		{
-			VehiclesOn.FindOrAdd(Vehicle.Track).Add({&Pair.Value, &Vehicle});
+			AllVehicles.Add({&Pair.Value, &Vehicle});
 		}
 	}
+	// Two vehicles overlap: their centres are closer along the first one's way than their half lengths together, and
+	// closer across it than a track's width (in the world, so across track pieces shorter than a vehicle).
+	auto Overlap = [](const FATVehicleSpot& Mine, const FATVehicleSpot& Other)
+	{
+		const FVector Between = Other.Location - Mine.Location;
+		const float Along = FVector::DotProduct(Between, Mine.Forward);
+		return FMath::Abs(Along) < Mine.HalfLength + Other.HalfLength && (Between - Along * Mine.Forward).SizeSquared() < FMath::Square(OverlapAcross);
+	};
 	for (TPair<TWeakObjectPtr<AFGTrain>, FATTrafficTrain>& Pair : mTrains)
 	{
 		FATTrafficTrain& State = Pair.Value;
@@ -673,12 +683,11 @@ void AATTrafficSubsystem::EndPassThroughs(double Now)
 		// blocks every entry) and of every other train's body (ending inside one locks both; Docs/Debugging.md, "1.18.1",
 		// "3.5.0"); past its limit by GhostClearSeconds it ends wherever it is.
 		const bool bOnJunction = State.OccupiedJoints.Num() > 0 || State.OccupiedCrossings.Num() > 0;
-		const bool bInTrain = State.Vehicles.ContainsByPredicate([&State, &VehiclesOn](const FATVehicleSpot& Mine)
+		const bool bInTrain = State.Vehicles.ContainsByPredicate([&State, &AllVehicles, &Overlap](const FATVehicleSpot& Mine)
 		{
-			const auto* On = VehiclesOn.Find(Mine.Track);
-			return On && On->ContainsByPredicate([&State, &Mine](const TPair<const FATTrafficTrain*, const FATVehicleSpot*>& Other)
+			return AllVehicles.ContainsByPredicate([&State, &Mine, &Overlap](const TPair<const FATTrafficTrain*, const FATVehicleSpot*>& Other)
 			{
-				return Other.Key != &State && FMath::Abs(Other.Value->Offset - Mine.Offset) < Other.Value->HalfLength + Mine.HalfLength;
+				return Other.Key != &State && Overlap(Mine, *Other.Value);
 			});
 		});
 		const bool bClear = !bOnJunction && !bInTrain;
@@ -686,7 +695,7 @@ void AATTrafficSubsystem::EndPassThroughs(double Now)
 		if ((bClear && (State.GhostLeft <= 0.f || Now > State.GhostUntil)) || bLate || !State.bManaged)
 		{
 			State.GhostUntil = -1.0;
-			AT_LOG(Warning, TEXT("traffic: %s has passed through %s%s"), *TrainName(State.Train.Get()), State.bUnjamGhost ? TEXT("(unjam window over)") : TEXT("what was in its way"),
+			AT_LOG(Warning, TEXT("traffic: %s has passed through what was in its way%s%s"), *TrainName(State.Train.Get()), State.bUnjamGhost ? TEXT(" (unjam)") : TEXT(""),
 				bClear || !State.bManaged ? TEXT("") : bInTrain ? TEXT(", still inside another train") : TEXT(", still on a switch or crossing"));
 			State.bUnjamGhost = false;
 		}
@@ -796,7 +805,7 @@ void AATTrafficSubsystem::ReadTrain(FATTrafficTrain& State, AFGTrain* Train) con
 			State.Mass += Movement->GetMass();
 		}
 		const float HalfLength = Vehicle->GetLength() * 0.5f;
-		State.Vehicles.Add({Track, Position.Offset, HalfLength});
+		State.Vehicles.Add({Track, Position.Offset, HalfLength, Vehicle->GetActorLocation(), Vehicle->GetActorForwardVector()});
 		for (int32 End = 0; End < 2; ++End)
 		{
 			const UFGRailroadTrackConnectionComponent* Connection = Track->GetConnection(End);
@@ -2003,8 +2012,9 @@ void AATTrafficSubsystem::UpdateUnjam(double Now)
 		{
 			continue;
 		}
-		State.GhostUntil = mUnjamUntil;
-		State.GhostLeft = MAX_flt;
+		// Like any pass-through: on past what holds it up until it is clear (Docs/Debugging.md, "3.5.2").
+		State.GhostUntil = FMath::Min(mUnjamUntil, Now + GhostMaxSeconds);
+		State.GhostLeft = State.Length + GhostExtraDistance;
 		State.bUnjamGhost = true;
 		++Started;
 	}

@@ -1198,6 +1198,44 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 3.5.2: the unjam that refilled the ring; the waits 3.5.1 still left unnamed
+
+Tests of 3.5.1 on the D: server with the jammed IB save (`jam-ib-2026-12-12.sav`, 22:58 UTC), 40 minutes each on 3.5.0
+and 3.5.1, no unjam: neither cleared the ring (3.5.0: 37-65 trains standing there; 3.5.1: 26-64). The save was already
+physically stacked: in the last telemetry sample 71 trains had their fronts on the ring, up to 23 on one 12 m piece
+within a few metres of each other. Trains don't collide in the game, so only Auto Trains keeps them apart, and a
+stack never comes apart by planning: each train's booking where it stands is locked and in every other's way.
+
+Where the stack came from (the IB FactoryGame.log since 21:34 UTC): `/at unjam 600` at 21:36:58 ended at 21:47:03,
+and 35 trains ended their phasing "still inside another train" (411 unjam ghosts ended then). Every train in the ring
+at 22:54 had stood for about 3,980 s, so since 21:48:20, a minute after the window: the unjam refilled the ring. Unjam
+phased every held-up train until the window's end (`GhostLeft` unlimited), so for ten minutes held-up trains drove on
+through whatever stood ahead, and queues (the ring's exits) piled up inside each other. From 22:10 to the restart at
+00:02 UTC there was not one DEADLOCK, STUCK, IDLE or pass-through line, with about 6,000 CHECK FAILED lines every 10
+minutes: the train the others queued behind waited "for ?" with its departure moving away (241,577 s at 22:54), so
+the stall walk saw no ring, and 3.5.0 had no rule for it. The world-load unjam at 00:02 (60 s) ended with 32 trains
+inside another.
+
+The "?" was still there in 3.5.1 (11,151 such lines in the 3.5.1 run): it came from the departure floor of
+`SearchLeavingLater`, not from `Move`'s next-window path that 3.5.1 named. A standing train that can't wait where a move
+doesn't fit searches again leaving at the first time a move found would fit (`NoteLater`); that floor is the wait
+where it stands, and it named nobody. The heads' floors rose together (4,481/4,501/4,448 s at 00:37 UTC, 9,941/9,943/
+9,940 s two minutes later).
+
+Changes:
+- `NoteLater` keeps the train whose booking set the later departure (`LaterBy`), the search keeps it with the floor
+  (`DepartBy`), and the first move's wait names it. Waits behind each other now form a ring the deadlock safeguard
+  sees.
+- Unjam phases a held-up train like any pass-through: on until it has driven its length and 300 m and is clear of
+  other trains and junctions (or 2 minutes, then at most 1 more while not clear), not until the window ends; while the
+  window lasts, a train held up again phases again. The end line reads "has passed through what was in its way
+  (unjam)".
+- Whether a passing train is still inside another is checked in the world (vehicle centres closer along the way than
+  their half lengths together, and less than 2 m apart across it), not by track piece: on the ring's 12 m pieces a
+  16 m vehicle's centre is often on another piece than the vehicle it overlaps.
+- The sims gained a small roundabout (`Roundabout.SmallRingFour`/`SmallRingSix`: a 225 m one-way ring of 25 m pieces,
+  three arms with two through stations each, 78.5 m trains); both flowed on 3.5.1 already (129 and 146 legs an hour).
+
 ## 3.5.1: a roundabout that filled and stayed full; the WAIT log flood
 
 The IB server on 3.5.0 + SmartTrains 0.92.0, 2026-12-11 21:18 UTC to 12-12 22:58 UTC (88 trains). The first four hours

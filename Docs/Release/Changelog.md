@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.5.2 (beta)
+
+- **`/at unjam` no longer leaves trains inside each other.** A held-up train used to pass through everything in its
+  way until the unjam window ended, so trains drove into the queues ahead of them and many ended inside another train,
+  where they stayed stuck. This refilled a roundabout on a large server an hour after it had been cleared. A held-up
+  train now passes through only until it is clear of other trains and of switches and crossings, as in any other
+  pass-through.
+- **Trains waiting behind a train that keeps leaving later now name it.** A train that has to leave later because a
+  move doesn't fit until then now names the train whose booking it is behind. The deadlock safeguard can then see
+  trains waiting on each other and pass one through. 3.5.1 named only one of the two kinds of these waits.
+- **A passing train is checked for still being inside another train by where the vehicles are**, not by which track
+  piece they are on. On very short track pieces it could otherwise stop passing while still inside another train.
+
 ## 3.5.1 (beta)
 
 - **A full roundabout no longer stays full.** Trains at the head of a roundabout's queues could stand nose-first in each

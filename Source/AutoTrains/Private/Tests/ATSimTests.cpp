@@ -2130,4 +2130,67 @@ bool FATSimRoundabout::RunTest(const FString& Parameters)
 	return Finish(*this, World, TEXT("Roundabout.CrossedPair"), 3600.0, 12);
 }
 
+namespace ATSim
+{
+	// A one-way ring of nine 25 m tracks (225 m) with three arms, as small as the IB roundabout: arm K leaves the ring at
+	// the end of track 3K and comes back onto it at the start of track 3K+2; each arm is a one-way loop of 200 m out, two
+	// 100 m through stations 50 m apart and 200 m back. Trains of five pieces (78.5 m) cover three to four ring tracks.
+	// Count trains each way (at most three): forward ones go round the B stations in ring order (one exit on), reverse
+	// ones round the A stations the other way (two exits on, past an entry); each starts at its own station.
+	inline void SmallRingWorld(FWorld& World, int32 Count)
+	{
+		FNet& Net = World.Net;
+		TArray<float> Metres;
+		Metres.Init(25.f, 9);
+		const TArray<int32> R = Ring(Net, TEXT("r"), Metres, {});
+		TArray<int32> Near;
+		TArray<int32> Far;
+		for (int32 Arm = 0; Arm < 3; ++Arm)
+		{
+			const int32 Out = Net.AddTrack(200.f, FString::Printf(TEXT("out%d"), Arm));
+			const int32 S1 = Net.AddTrack(100.f, FString::Printf(TEXT("st%da"), Arm), true);
+			const int32 Mid = Net.AddTrack(50.f, FString::Printf(TEXT("mid%d"), Arm));
+			const int32 S2 = Net.AddTrack(100.f, FString::Printf(TEXT("st%db"), Arm), true);
+			const int32 Back = Net.AddTrack(200.f, FString::Printf(TEXT("back%d"), Arm));
+			Net.Join(FNet::End(R[3 * Arm]), FNet::Start(Out));
+			Net.Join(FNet::End(Out), FNet::Start(S1));
+			Net.Join(FNet::End(S1), FNet::Start(Mid));
+			Net.Join(FNet::End(Mid), FNet::Start(S2));
+			Net.Join(FNet::End(S2), FNet::Start(Back));
+			Net.Join(FNet::End(Back), FNet::Start(R[3 * Arm + 2]));
+			Near.Add(World.AddStation(FString::Printf(TEXT("A%d"), Arm), {S1}, FNet::End(S1)));
+			Far.Add(World.AddStation(FString::Printf(TEXT("B%d"), Arm), {S2}, FNet::End(S2)));
+		}
+		Net.Finalize(10.f);
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			const int32 F = World.Trains.Add(MakeTrain(FString::Printf(TEXT("F%d"), Index), 5, false));
+			World.Trains[F].TimeTable = {Far[Index], Far[(Index + 1) % 3], Far[(Index + 2) % 3]};
+			World.PlaceAt(F, Far[Index], 5.0 + Index * 7.0);
+			const int32 Rv = World.Trains.Add(MakeTrain(FString::Printf(TEXT("R%d"), Index), 5, false));
+			World.Trains[Rv].TimeTable = {Near[Index], Near[(Index + 2) % 3], Near[(Index + 1) % 3]};
+			World.PlaceAt(Rv, Near[Index], 8.0 + Index * 7.0);
+		}
+		World.Dispatch = TimeTableNext;
+	}
+}
+
+// Two trains each way through the small ring.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimSmallRingFour, "AutoTrains.Sim.Roundabout.SmallRingFour", SimTestFlags)
+bool FATSimSmallRingFour::RunTest(const FString& Parameters)
+{
+	FWorld World;
+	SmallRingWorld(World, 2);
+	return Finish(*this, World, TEXT("Roundabout.SmallRingFour"), 3600.0, 12);
+}
+
+// Three trains each way through the small ring: every station taken, so trains wait on the arms for the one ahead.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FATSimSmallRingSix, "AutoTrains.Sim.Roundabout.SmallRingSix", SimTestFlags)
+bool FATSimSmallRingSix::RunTest(const FString& Parameters)
+{
+	FWorld World;
+	SmallRingWorld(World, 3);
+	return Finish(*this, World, TEXT("Roundabout.SmallRingSix"), 3600.0, 8);
+}
+
 #endif

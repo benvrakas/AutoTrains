@@ -1198,6 +1198,28 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 3.5.3: trains lapping the roundabout; switches held for trains that never move
+
+A/B on the D: server with the jammed IB save and "Unjam when the world loads" on (as IB has it), 40 minutes each:
+3.5.1 (01:18-02:00 UTC 12-13) and 3.5.2 (02:06-02:47). Neither cleared the ring: 3.5.1 had 48-69 trains standing there,
+3.5.2 42-57, with the oldest standing since a minute after load in both. 3.5.2 removed the unnamed waits (14,219 "waits
+for ?" lines in 3.5.1, 137 in 3.5.2) and its safeguard fired all through the run (DEADLOCK 1,319, PASSED THROUGH 327,
+about 40 a minute), yet trains didn't leave. The world-load unjam (60 s) ended with 24 (3.5.1) and 25 (3.5.2) trains
+still inside another: a 71-train stack can't come apart in 60 s.
+
+Why passed-through trains didn't leave: the last two minutes of telemetry show the trains that moved driving round the
+ring's eight-piece loop (2146535794, 795, 808, 809, 802, 803, 798, 799) at 73 km/h, up to 12 laps in 115 s (3.5.1: four
+trains, 7-12 laps; 3.5.2: eight trains, 2-12 laps). Each passed its exit with the switch set for a stacked train
+(WRONG SWITCH at the ends of 2146535794, 795 and 802, 177 times in 3.5.2, 145 in 3.5.1, logged once per train and
+switch). `HasToLeaveThrough` held a switch for any train with a vehicle on the track before it whose route goes through
+it, moving or not; a train stacked there for good held its exit for good, and every train that got moving went round
+again.
+
+Change: a train whose front hasn't reached a switch holds it only while it moves (at least the hill stand speed) and
+its front is nearer the switch than the other train's. A train across the joint (a vehicle on the track before it and
+on, or routed onto, a track after it) still holds it. A standing train gets its switch set when it moves again, like
+any train ahead of a switch.
+
 ## 3.5.2: the unjam that refilled the ring; the waits 3.5.1 still left unnamed
 
 Tests of 3.5.1 on the D: server with the jammed IB save (`jam-ib-2026-12-12.sav`, 22:58 UTC), 40 minutes each on 3.5.0

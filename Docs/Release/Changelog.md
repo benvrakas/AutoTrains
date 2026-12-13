@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.5.3 (beta)
+
+- **Trains no longer drive round a roundabout without leaving it.** A switch stayed set for a train that stood on the
+  track before it, even one that never moved, so trains that got going again passed their exit set the wrong way and
+  went round again. Now only a train that is over the switch, or moving toward it ahead of the other train, keeps it
+  set its way.
+
 ## 3.5.2 (beta)
 
 - **`/at unjam` no longer leaves trains inside each other.** A held-up train used to pass through everything in its

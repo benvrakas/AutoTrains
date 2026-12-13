@@ -985,7 +985,7 @@ bool AATTrafficSubsystem::HasToLeaveThrough(const FATTrafficTrain& Other, const 
 	{
 		if (Step.Track == Track)
 		{
-			return Step.Exit == Exit && (bOnTrack || Step.EndDistance - Other.FrontAhead < Within);
+			return Step.Exit == Exit && Other.Speed >= HillStandSpeed && Step.EndDistance - Other.FrontAhead < Within;
 		}
 	}
 	if (!bOnTrack)

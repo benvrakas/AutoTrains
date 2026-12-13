@@ -495,7 +495,7 @@ private:
 	void UpdateTraffic(float DeltaSeconds);
 	void ReadTrain(FATTrafficTrain& State, AFGTrain* Train) const;
 	void ReleasePassedClaims(FATTrafficTrain& State) const;
-	// Returns true if Other has a vehicle that will leave its track through Exit, or its front gets there within Within. [cm]
+	// Returns true if Other has a vehicle across Exit, or its moving front gets there within Within. [cm]
 	bool HasToLeaveThrough(const FATTrafficTrain& Other, const UFGRailroadTrackConnectionComponent* Exit, float Within) const;
 	// Sets the switches just ahead of each managed train for its route, unless another train has to go through first.
 	void ThrowSwitches(float DeltaSeconds);

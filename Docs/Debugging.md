@@ -1198,6 +1198,25 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 3.5.4: two trains derailed on a world load; pass-through on from the first frame
+
+IB on 3.5.3 (since the 04:37 UTC 12-13 start): the user saw "Train Derailed" in the roundabout. Two trains, #4849
+(Silica, Copper Ingot, Caterium Ingot, Circuit Board) and #4590 (Heavy Oil Residue at the time), were reported
+DERAILED "not driven at 0 km/h on no track" at 04:38:28 UTC 12-13 and again at the 00:02 UTC 12-14 session reboot.
+"No track" means no earlier update had seen them: they were already derailed at the first update after the world
+loaded. Nothing logged a derailment while trains ran (faults logs since 12-11). In the 18 h between, both stood in
+the ring with SDLE_NoPower, not driven, and the trains behind waited on them (IDLE 67,233 s at 23:29 UTC).
+
+At the 04:25 UTC shutdown (3.5.1-era build) #4849 and #4590 were in a deadlock with each other and being passed
+through, i.e. inside each other. Trains in the game collide and can derail (`AFGRailroadVehicle::OnCollided`,
+`isDerailed`). Auto Trains lets trains through each other with a hook on `SweepRailroadPositions`, but `GPhaseThrough`
+was false from `EndPlay` until the subsystem's first `Tick` ran `ApplySettings`. Trains that tick before that in the
+first frame, and move, collide. On D: the jammed save never derailed: all its stacked trains stood still at load.
+
+Change: `BeginPlay` reads the settings and sets `GPhaseThrough`, so trains pass through each other from the first
+frame. A derailment first seen at load is now logged as "already derailed when traffic control first saw it". Derailed
+trains stay derailed; a player re-rails them by hand.
+
 ## 3.5.3: trains lapping the roundabout; switches held for trains that never move
 
 A/B on the D: server with the jammed IB save and "Unjam when the world loads" on (as IB has it), 40 minutes each:

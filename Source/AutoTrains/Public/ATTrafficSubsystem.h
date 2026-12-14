@@ -386,6 +386,7 @@ public:
 	FString MarkForPlayer(AFGTrain* Train, APlayerController* Player);
 
 	virtual void Tick(float DeltaSeconds) override;
+	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	FString SetEnabled(bool bEnabled);

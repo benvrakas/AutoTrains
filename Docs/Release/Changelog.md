@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.5.4 (beta)
+
+- **Trains no longer derail when the world loads.** Trains that were passing through each other when the game saved
+  could collide in the first moment after loading, before Auto Trains let them pass, and derail. They now pass
+  through each other from the first moment. Trains already derailed still need re-railing by hand.
+
 ## 3.5.3 (beta)
 
 - **Trains no longer drive round a roundabout without leaving it.** A switch stayed set for a train that stood on the

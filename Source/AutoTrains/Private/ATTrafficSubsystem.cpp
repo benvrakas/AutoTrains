@@ -341,6 +341,15 @@ void AATTrafficSubsystem::Tick(float DeltaSeconds)
 	}
 }
 
+void AATTrafficSubsystem::BeginPlay()
+{
+	Super::BeginPlay();
+	// Pass-through from the first frame, before any loaded train moves.
+	FATSettings Settings;
+	UATConfig::Read(this, Settings);
+	GPhaseThrough = Settings.bTrafficControl && Settings.bPhaseThrough;
+}
+
 void AATTrafficSubsystem::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	GPhaseThrough = false;
@@ -717,11 +726,13 @@ void AATTrafficSubsystem::LogDerailment(const FATTrafficTrain& Was, const AFGTra
 			Switches.Add(FString::Printf(TEXT("%.0f s ago for %s at the end of %s"), Now - Set.At, *Set.Train, *Set.Track));
 		}
 	}
-	const FString Fault = FString::Printf(TEXT("%s %s derailed: at the last update %s at %.0f km/h on %s%s%s; trains passing through each other in the last 10 s: %d (last %s); switches set within 12 m of another train in the last %.0f s: %s\n"),
-		*FDateTime::Now().ToString(TEXT("%Y-%m-%d %H:%M:%S")), *TrainName(Train), Was.bManaged ? TEXT("driven") : TEXT("not driven"), Was.Speed * 0.036f,
-		Tracks.Num() > 0 ? *FString::Join(Tracks, TEXT(", ")) : TEXT("no track"), Was.GhostUntil >= 0.0 ? TEXT(", passing through") : TEXT(""),
-		mUnjamUntil >= 0.0 ? TEXT(", in an unjam window") : TEXT(""), GPhaseThroughCount, GPhaseNames.IsEmpty() ? TEXT("none") : *GPhaseNames, DerailLookbackSeconds,
-		Switches.Num() > 0 ? *FString::Join(Switches, TEXT("; ")) : TEXT("none"));
+	const FString Where = Was.Vehicles.Num() > 0
+		? FString::Printf(TEXT("at the last update %s at %.0f km/h on %s%s"), Was.bManaged ? TEXT("driven") : TEXT("not driven"), Was.Speed * 0.036f,
+			*FString::Join(Tracks, TEXT(", ")), Was.GhostUntil >= 0.0 ? TEXT(", passing through") : TEXT(""))
+		: FString(TEXT("already derailed when traffic control first saw it (world load or traffic control turned on)"));
+	const FString Fault = FString::Printf(TEXT("%s %s derailed: %s%s; trains passing through each other in the last 10 s: %d (last %s); switches set within 12 m of another train in the last %.0f s: %s\n"),
+		*FDateTime::Now().ToString(TEXT("%Y-%m-%d %H:%M:%S")), *TrainName(Train), *Where, mUnjamUntil >= 0.0 ? TEXT(", in an unjam window") : TEXT(""), GPhaseThroughCount,
+		GPhaseNames.IsEmpty() ? TEXT("none") : *GPhaseNames, DerailLookbackSeconds, Switches.Num() > 0 ? *FString::Join(Switches, TEXT("; ")) : TEXT("none"));
 	AT_LOG(Warning, TEXT("traffic: DERAILED: %s"), *Fault.TrimEnd());
 	WriteFault(Fault);
 }

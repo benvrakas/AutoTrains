@@ -1834,6 +1834,8 @@ void AATTrafficSubsystem::FillSippTrain(const FATTrafficTrain& State, const FATS
 		const int32 Node = NodeOf(Step.Exit);
 		if (Node == INDEX_NONE)
 		{
+			// A live connection the copy lacks: the network was built on since; rebuild on the next update.
+			mConflictsStale |= IsValid(Step.Exit);
 			Out.bGoal = false;
 			break;
 		}

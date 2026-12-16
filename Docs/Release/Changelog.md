@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.5.5 (beta)
+
+- **Trains drive onto new track right away.** A train sent over track built moments before could stand for up to
+  30 s, because Auto Trains noticed new track only every 30 s. It now notices it as soon as a train's route uses it.
+
 ## 3.5.4 (beta)
 
 - **Trains no longer derail when the world loads.** Trains that were passing through each other when the game saved

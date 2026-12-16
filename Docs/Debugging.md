@@ -1198,6 +1198,20 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 3.5.5: new track taken into the conflict model as soon as a route uses it
+
+Found by the Trains session's ModTestKit scenario on the D: server (AT 3.5.4, clean mod set): a script built a
+one-way oval with 2 stations and 2 trains within a second and turned self-driving on. Both trains stood 20+ s
+(self-driving error LongWaitAtSignal, then "STUCK ... has waited 20 s with no train to wait for"); the planner said
+"no way to its goal: its route runs past the network copy". The conflict model (and with it the planner's network
+copy) was rebuilt only 30 s later, when the TrackRefreshSeconds fingerprint check came round; then both trains ran.
+
+`mConflictsStale` was meant to be set when a lookup found the model out of date, but only the clearance setting set
+it. `FillSippTrain` now sets it when a route step's exit is a live connection the copy lacks, so the
+ConflictRebuildMinSeconds-gated rebuild runs on the next update. A null exit (track dismantled) doesn't set it, so a
+stale route can't make it rebuild every 2 s; the fingerprint check still covers dismantling. Tracks without both
+connections are left out of the copy, but no route runs through those, so the flag can't stay set for good.
+
 ## 3.5.4: two trains derailed on a world load; pass-through on from the first frame
 
 IB on 3.5.3 (since the 04:37 UTC 12-13 start): the user saw "Train Derailed" in the roundabout. Two trains, #4849

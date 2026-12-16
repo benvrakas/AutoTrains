@@ -1212,6 +1212,10 @@ ConflictRebuildMinSeconds-gated rebuild runs on the next update. A null exit (tr
 stale route can't make it rebuild every 2 s; the fingerprint check still covers dismantling. Tracks without both
 connections are left out of the copy, but no route runs through those, so the flag can't stay set for good.
 
+D: result (Trains session, same oval, 3.5.5, two runs): "conflict model rebuilt: 28 tracks" came 0.26 s and 0.27 s
+after the first "runs past the network copy"; no STUCK warning, no self-driving error. Scenario
+Trains/loop_freight_frozen passed: 4 docks per train in 4 min.
+
 ## 3.5.4: two trains derailed on a world load; pass-through on from the first frame
 
 IB on 3.5.3 (since the 04:37 UTC 12-13 start): the user saw "Train Derailed" in the roundabout. Two trains, #4849

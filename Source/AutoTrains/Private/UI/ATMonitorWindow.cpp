@@ -180,13 +180,13 @@ void UATMonitorWindow::Refresh(UATRemoteCallObject* RCO)
 	}
 	mShown = Shown;
 	mTiles->ClearChildren();
-	AddTile(FString::FromInt(View.Trains), TEXT("self-driving trains"), false);
+	AddTile(FString::FromInt(View.Trains), View.Trains == 1 ? TEXT("self-driving train") : TEXT("self-driving trains"), false);
 	AddTile(FString::FromInt(View.Driving), TEXT("driving"), false);
 	AddTile(FString::FromInt(View.Waiting), TEXT("waiting"), false);
 	AddTile(FString::FromInt(View.Docked), TEXT("docked"), false);
 	AddTile(FString::FromInt(View.Troubled), TEXT("in trouble"), View.Troubled > 0);
 	AddTile(FString::Printf(TEXT("%.0f ms"), View.CycleMs), FString::Printf(TEXT("planner round (budget %.0f ms)"), View.BudgetMs), View.CycleMs > View.BudgetMs * 2.f);
-	AddTile(FString::FromInt(View.PassThroughs), TEXT("jams passed through (please report)"), View.PassThroughs > 0);
+	AddTile(FString::FromInt(View.PassThroughs), View.PassThroughs == 1 ? TEXT("jam passed through (please report)") : TEXT("jams passed through (please report)"), View.PassThroughs > 0);
 
 	mRows->ClearChildren();
 	for (const FATMonitorRow& Row : View.Rows)

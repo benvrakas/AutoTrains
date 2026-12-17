@@ -1216,12 +1216,24 @@ the leader driving away from it.
   the route order, which is 0 here: the queued train's route ends at that station and the leaving train's lead
   locomotive is already past its end (5 passes in the rerun). 3.5.8 tests the vehicles on the path.
 - Not changed, worth a look: `TrackDocking` drops a train's predicted departure plan when it undocks, so 31 of 33
-  departures in that run stood until the next plan (`no slot there yet`, about 0-7 s in the scenario's samples).
+  departures in that run logged `no slot there yet` at the undock. Corrected later: that wait lasts until the next
+  cycle (about 4 a second, 70 ms each) and is never logged again for the train; the "0-7 s" came from 5 s samples
+  and doesn't measure it. Within 4 s of undocking, departing trains then logged plan waits (`its plan moves off in
+  2 s`, 8 of 33 in #8b) and crossings booked first by another train. Those may be plain traffic, or the order change
+  below; 3.5.9 measures them.
+- The order change at undock: a docked train's predicted departure is planned before every moving train
+  (`StartPlanCycle`, turn kind 1 before 2); once undocked it is a moving train whose leg starts now, so `RankTrains`
+  plans it after every train already on the move. If 3.5.9's departure lines name such trains, that is the fix to
+  make.
 
 Result on 3.5.8 (same scenarios, 2026-12-17 06:41-07:20 CST): st_issue8b 1 pass (was 4-5), st_issue8 2 (was 3),
 loop_busy 0; all three PASS. What's left: a pass during the first minutes, before SmartTrains manages the trains
 (`Two 1` behind `Six 2`, plan fails), and one wait for a junction group whose holder, just undocked, had `no slot
-there yet`. That holder is the same departure stall as above.
+there yet`. That holder had undocked within the same cycle (see the correction above).
+
+3.5.9 adds the measure: `planner: departures, last 60 s: N trains pulled out; stood after undocking median, p90,
+longest`, and `planner: <train> pulled out of <station> N s after undocking; last held by: <reason>` for any that
+stood a second or more.
 
 Watch: `PASSED THROUGH` lines naming a train ahead on the same route (should be none), and trains queued behind a
 departing train standing longer than before.

@@ -38,6 +38,8 @@ namespace
 	constexpr float FollowStuckDistance = 3000.f;
 	// A train slower than this plans from standing. [cm/s]
 	constexpr float StandingSpeed = 50.f;
+	// A train standing this long after undocking gets a line saying what held it. [s]
+	constexpr float PullOutLogSeconds = 1.f;
 	// Most trains in a row followed into one junction group.
 	constexpr int32 JunctionFollowMost = 4;
 	// The farthest a switch fouls from its point (JointFoulMax), for what a standing body covers. [cm]
@@ -516,6 +518,30 @@ void AATTrafficSubsystem::TrackDocking(FATTrafficTrain& State, AFGTrain* Train, 
 		State.LegStart = -1.0;
 		State.LeftStation = Station;
 		State.LeftAt = Now;
+		State.PullOutSince = Now;
+		State.PullOutHeldBy.Reset();
+	}
+	if (State.PullOutSince >= 0.0)
+	{
+		if (bDocked)
+		{
+			State.PullOutSince = -1.0;
+		}
+		else if (State.Speed >= StandingSpeed)
+		{
+			const float Stood = Now - State.PullOutSince;
+			mPullOuts.Add(Stood);
+			if (Stood >= PullOutLogSeconds)
+			{
+				AT_LOG(Verbose, TEXT("planner: %s pulled out of %s %.1f s after undocking; last held by: %s"), *NameOf(Train), *StationName(State.LeftStation.Get()), Stood,
+					State.PullOutHeldBy.IsEmpty() ? TEXT("nothing") : *State.PullOutHeldBy);
+			}
+			State.PullOutSince = -1.0;
+		}
+		else if (!State.BlockedReason.IsEmpty())
+		{
+			State.PullOutHeldBy = State.BlockedReason;
+		}
 	}
 	TrackNextStop(State, Train, Now);
 	// While docked: the stop's rules, and whether the freight platforms move cargo.
@@ -2896,6 +2922,10 @@ void AATTrafficSubsystem::UpdatePlannedTraffic(float DeltaSeconds)
 		AT_LOG(Log, TEXT("planner: junction flow, last %.0f s: %d handovers (a train onto a switch or crossing zone another left within %.0f s): gap median %.1f s, p90 %.1f s; speed onto it median %.0f km/h, %d of them had stood within %.0f s; %d held-in-place spells ended, median %.1f s, p90 %.1f s; %d bookings passed over as their trains had passed; inside junction groups %d refusals keeping the plan's order, %d orders given up for a train waiting on this one; %d grants past a train clearing in time, %d CLEAR IN TIME MISSED"),
 			PlanSummarySeconds, mHandoverGaps.Num(), HandoverWindowSeconds, Quantile(mHandoverGaps, 0.5f), Quantile(mHandoverGaps, 0.9f), Quantile(mHandoverSpeeds, 0.5f) * 0.036f, mHandoverStood,
 			HandoverStoodSeconds, mHeldSpells.Num(), Quantile(mHeldSpells, 0.5f), Quantile(mHeldSpells, 0.9f), mPassedBookings, mGroupOrderWaits, mGroupOrderYields, mClearInTimeGrants, mClearMisses);
+		mPullOuts.Sort();
+		AT_LOG(Log, TEXT("planner: departures, last %.0f s: %d trains pulled out; stood after undocking median %.1f s, p90 %.1f s, longest %.1f s"),
+			PlanSummarySeconds, mPullOuts.Num(), Quantile(mPullOuts, 0.5f), Quantile(mPullOuts, 0.9f), mPullOuts.Num() > 0 ? mPullOuts.Last() : 0.f);
+		mPullOuts.Reset();
 		// Game-thread time by part (Docs/Debugging.md, "3.5.0").
 		const double Seconds = PlanSummarySeconds;
 		AT_LOG(Log, TEXT("planner: game thread, last %.0f s, ms per second: reading trains %.2f, applying plans %.2f, grants %.2f, checks %.2f, starting a cycle %.2f, after the planner %.2f; control hook in AATControlSubsystem's line"),

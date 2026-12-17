@@ -308,6 +308,9 @@ struct FATTrafficTrain
 	TWeakObjectPtr<AFGBuildableRailroadStation> SeenStopStation;
 	double PastDockSince = -1.0;
 	bool bPastDockLogged = false;
+	// Since when it has stood after undocking (world seconds; -1 once it moves) and what held it last, for the departures line.
+	double PullOutSince = -1.0;
+	FString PullOutHeldBy;
 	// The current dock's rules, and whether its freight platforms move cargo: 1 one has, 0 all finished without, -1 not
 	// known yet.
 	FTrainDockingRuleSet DockRules;
@@ -983,6 +986,8 @@ private:
 	// the place; plan orders kept inside junction groups and ones given up for a train that waits on this one; grants
 	// past a train clearing in time, and misses.
 	TArray<float> mHeldSpells;
+	// How long each train that pulled out since the last summary stood after undocking. [s]
+	TArray<float> mPullOuts;
 	mutable int32 mPassedBookings = 0;
 	mutable int32 mGroupOrderWaits = 0;
 	mutable int32 mGroupOrderYields = 0;

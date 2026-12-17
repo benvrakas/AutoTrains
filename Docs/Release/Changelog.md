@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.5.9 (beta)
+
+- The log measures departures: every minute, how long trains stood after undocking before they pulled out (median,
+  p90, longest), and a line naming what held any train that stood a second or more.
+
 ## 3.5.8 (beta)
 
 - A train queued behind another at a station no longer passes through it as it pulls out: the check now looks at the

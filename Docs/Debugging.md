@@ -1218,6 +1218,11 @@ the leader driving away from it.
 - Not changed, worth a look: `TrackDocking` drops a train's predicted departure plan when it undocks, so 31 of 33
   departures in that run stood until the next plan (`no slot there yet`, about 0-7 s in the scenario's samples).
 
+Result on 3.5.8 (same scenarios, 2026-12-17 06:41-07:20 CST): st_issue8b 1 pass (was 4-5), st_issue8 2 (was 3),
+loop_busy 0; all three PASS. What's left: a pass during the first minutes, before SmartTrains manages the trains
+(`Two 1` behind `Six 2`, plan fails), and one wait for a junction group whose holder, just undocked, had `no slot
+there yet`. That holder is the same departure stall as above.
+
 Watch: `PASSED THROUGH` lines naming a train ahead on the same route (should be none), and trains queued behind a
 departing train standing longer than before.
 

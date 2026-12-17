@@ -1198,6 +1198,25 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 3.5.6: no pass-through behind a leader driving off
+
+ModTestKit scenario Trains/st_issue8b_shared_two_consumers on the D: server (AT 3.5.5, SmartTrains 0.92.5, 2026-12-17,
+log kept in TestEnv/reports/Trains/st_issue8b_shared_two_consumers-20261217-023733-logs): five `PASSED THROUGH` lines
+in 10 minutes, all the same pair at one place. A 2-car train queued behind a 6-car train docked at a 2-platform
+station. When the 6-car train left, it stood a few seconds with `its plan has no slot there yet` and then pulled out
+slowly. The 2-car train's plan had it move off 2 s after the leader, so it stood 5 s past its plan and passed through
+the leader driving away from it.
+
+- `PassHeldTrains` also skips a train whose blocker is in `LeadersMovingAway` (ahead on its route, not coming towards
+  it). A passing train only keeps its distance behind a moving leader (3.1.0), so the pass gained nothing and logged a
+  violation. A leader that stalls drops below `PassMovingSpeed` and counts as standing: the queue rule and
+  `LogDeadlocks` handle it as before.
+- Not changed, worth a look: `TrackDocking` drops a train's predicted departure plan when it undocks, so 31 of 33
+  departures in that run stood until the next plan (`no slot there yet`, about 0-7 s in the scenario's samples).
+
+Watch: `PASSED THROUGH` lines naming a train ahead on the same route (should be none), and trains queued behind a
+departing train standing longer than before.
+
 ## 3.5.5: new track taken into the conflict model as soon as a route uses it
 
 Found by the Trains session's ModTestKit scenario on the D: server (AT 3.5.4, clean mod set): a script built a

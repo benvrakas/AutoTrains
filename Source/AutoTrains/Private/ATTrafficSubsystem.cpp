@@ -1926,11 +1926,12 @@ void AATTrafficSubsystem::PassHeldTrains()
 		{
 			continue;
 		}
-		// Queued behind a train standing or docked in its way: that one goes first, by passing or leaving; a ring of such
-		// trains, or one that won't move, is LogDeadlocks'.
+		// Queued behind a train standing or docked in its way, or one driving off ahead along its route: that one goes
+		// first, by passing, leaving or driving on (passing a leader on the move only follows it); a ring of such
+		// trains, or one that won't move, is LogDeadlocks' (Docs/Debugging.md, "3.5.6").
 		const FATTrafficTrain* Blocker = mTrains.Find(State.BlockedBy);
 		const AFGTrain* BlockerTrain = Blocker ? Blocker->Train.Get() : nullptr;
-		if (BlockerTrain && (BlockerTrain->IsDocked() || Blocker->Speed < PassMovingSpeed))
+		if (BlockerTrain && (BlockerTrain->IsDocked() || Blocker->Speed < PassMovingSpeed || State.LeadersMovingAway.Contains(State.BlockedBy)))
 		{
 			continue;
 		}

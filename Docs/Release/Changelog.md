@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.5.6 (beta)
+
+- **A train no longer passes through the train ahead of it as that one drives off.** A train queued behind another
+  could pass through it while the leader pulled slowly out of a station, which logged a needless pass-through warning.
+  It now waits for the leader to drive on.
+- The locomotive card and the traffic monitor say the same thing when traffic control is off.
+
 ## 3.5.5 (beta)
 
 - **Trains drive onto new track right away.** A train sent over track built moments before could stand for up to

@@ -129,7 +129,7 @@ void UATTrainDisplay::ShowTrain(const FATTrainView& View)
 	SetBadge(mState, ATStyle::StateText(View.State), ATStyle::StateColor(View.State));
 	if (View.State == 0)
 	{
-		mSpeed->SetText(View.bTraffic ? LOCTEXT("NotDriven", "Self-driving is off: Auto Trains leaves it alone.") : LOCTEXT("TrafficOff", "Traffic control is off (/at traffic on)."));
+		mSpeed->SetText(View.bTraffic ? LOCTEXT("NotDriven", "Self-driving is off: Auto Trains leaves it alone.") : ATStyle::TrafficOffText());
 	}
 	else if (View.State == 3)
 	{

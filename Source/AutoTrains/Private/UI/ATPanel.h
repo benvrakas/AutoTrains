@@ -37,6 +37,8 @@ namespace ATStyle
 	// A train state's badge text and colour (FATTrainView::State).
 	FText StateText(uint8 State);
 	FLinearColor StateColor(uint8 State);
+	// The line shown wherever traffic control is switched off.
+	FText TrafficOffText();
 }
 
 // The Auto Trains mark: a hexagon round two rails meeting under a timing tick.

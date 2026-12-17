@@ -84,6 +84,11 @@ namespace ATStyle
 		}
 	}
 
+	FText TrafficOffText()
+	{
+		return LOCTEXT("TrafficOff", "Traffic control is off. Turn it on with /at traffic on.");
+	}
+
 	FLinearColor StateColor(uint8 State)
 	{
 		switch (State)

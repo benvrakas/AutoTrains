@@ -221,7 +221,7 @@ void UATMonitorWindow::Refresh(UATRemoteCallObject* RCO)
 			MakeText(Inside, FText::FromString(Row.Reason), 9, ATStyle::Muted, false, true, FMargin(0.f, 4.f, 0.f, 0.f));
 		}
 	}
-	mNote->SetText(!View.bTraffic ? LOCTEXT("TrafficOff", "Traffic control is off: /at traffic on.")
+	mNote->SetText(!View.bTraffic ? ATStyle::TrafficOffText()
 		: View.Rows.Num() == 0 ? LOCTEXT("AllFine", "No train in trouble and no long waits.")
 		: LOCTEXT("ShowMeHint", "Show me puts your compass marker on the train in the way."));
 }

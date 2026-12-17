@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.5.8 (beta)
+
+- A train queued behind another at a station no longer passes through it as it pulls out: the check now looks at the
+  leaving train's cars on the queued train's path (3.5.7 still missed it when the queued train was going to that same
+  station).
+
 ## 3.5.7 (beta)
 
 - **The 3.5.6 fix now works where it mattered most:** a train queued behind another at a station no longer passes

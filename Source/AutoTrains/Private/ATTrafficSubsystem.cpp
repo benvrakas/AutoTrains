@@ -1931,7 +1931,7 @@ void AATTrafficSubsystem::PassHeldTrains()
 		// trains, or one that won't move, is LogDeadlocks' (Docs/Debugging.md, "3.5.6").
 		const FATTrafficTrain* Blocker = mTrains.Find(State.BlockedBy);
 		const AFGTrain* BlockerTrain = Blocker ? Blocker->Train.Get() : nullptr;
-		if (BlockerTrain && (BlockerTrain->IsDocked() || Blocker->Speed < PassMovingSpeed || State.LeadersMovingAway.Contains(State.BlockedBy)))
+		if (BlockerTrain && (BlockerTrain->IsDocked() || Blocker->Speed < PassMovingSpeed || GetRouteOrder(State, *Blocker) > 0))
 		{
 			continue;
 		}

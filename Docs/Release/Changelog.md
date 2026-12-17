@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.5.7 (beta)
+
+- **The 3.5.6 fix now works where it mattered most:** a train queued behind another at a station no longer passes
+  through it as it pulls out. 3.5.6 recognised the train ahead only once the queued train had been let onto its track.
+- The traffic monitor says "1 self-driving train" and "1 jam passed through" in the singular.
+
 ## 3.5.6 (beta)
 
 - **A train no longer passes through the train ahead of it as that one drives off.** A train queued behind another

@@ -162,6 +162,8 @@ replanning.
 - **Jams passed through** by the deadlock safeguard are written to the log and to `Saved/AutoTrains/faults.log`, as
   each is a bug to report; the monitor counts them.
 
+![Locomotive menu: the Auto Trains card under the timetable, driving at 90 km/h towards the 141 km/h its plan asks for](https://raw.githubusercontent.com/benvrakas/AutoTrains/3f2ae9463aa6d73c3729e0aaf9b2ee4860d5e602/Docs/Release/Screenshots/locomotive-menu.jpg)
+
 ### Settings (Mods menu)
 
 <details>

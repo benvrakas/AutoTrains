@@ -1198,6 +1198,22 @@ About 35 plans failed per minute in normal running.
 Watch on the next runs: `planner: ... is planned before`, `trains moved up after a failed plan` in the summary, the
 failed count, DEADLOCK and `passed through` lines, waits over 300 s in WAIT dumps.
 
+## 3.5.10: the safeguard's clock counts only a hold-up by a train on the move
+
+IB server, 2026-12-18 03:20 to 05:55 UTC (AT 3.5.8, 88 trains, about 64 driving): 1,469 `PASSED THROUGH` lines, 450 to
+620 an hour, as on 2026-12-10 (about 600). In 908 of 1,049 the passing train's own plan reached its goal. Planner cycles
+took 1,351 ms each on IB (`planner: last 60 s`).
+
+- `PassHeldTrains` skips a blocker that is docked, standing or driving off, but `StandGo` (when the count starts) was set
+  once, when the train first stood. A train queued behind a docked train (held in place, "planned as standing until it
+  isn't", so no planned departure) had its count run the whole time the other was docked; when that one pulled out and
+  crossed the junction slowly, the queued train was already past the limit and passed through it at once. Example:
+  `#9337` behind `#0686` docked 27 s at Rocky Desert Quartz Crystal In 1, passed through it 10 s after it left ("after
+  standing 31 s, 31 s past its plan").
+- 128 of the 688 passes naming a blocker came within the passing train's stand of its blocker leaving a station.
+- Now the count starts again at every update where the blocker is docked, standing or driving off (`StandGo` is at least
+  now), so it measures only time held up by a train on the move that isn't driving off ahead.
+
 ## 3.5.6 to 3.5.8: no pass-through behind a leader driving off
 
 ModTestKit scenario Trains/st_issue8b_shared_two_consumers on the D: server (AT 3.5.5, SmartTrains 0.92.5, 2026-12-17,

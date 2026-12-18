@@ -1921,18 +1921,20 @@ void AATTrafficSubsystem::PassHeldTrains()
 			const bool bPlannedHere = State.PlanWaitAt >= 0.f && State.PlanWaitAt <= PassPlanWaitReach && State.PlanDepart > Now;
 			State.StandGo = bPlannedHere ? State.PlanDepart : Now;
 		}
-		if (!mSettings.bGhostDeadlocks || State.GhostUntil >= 0.0 || mUnjamUntil >= 0.0 || State.BlockedReason.IsEmpty()
-			|| State.StoppedSeconds < mSettings.PassAfterSeconds || Now - State.StandGo < mSettings.PassAfterSeconds)
-		{
-			continue;
-		}
 		// Queued behind a train standing or docked in its way, or one driving off with a vehicle on its path ahead and
 		// not coming towards it: that one goes first, by passing, leaving or driving on (passing a train on the move
-		// only follows it); a ring of such trains, or one that won't move, is LogDeadlocks' (Docs/Debugging.md, "3.5.6").
+		// only follows it); a ring of such trains, or one that won't move, is LogDeadlocks'. Time spent so is no time
+		// past its plan: the count starts again (Docs/Debugging.md, "3.5.6", "3.5.10").
 		const FATTrafficTrain* Blocker = mTrains.Find(State.BlockedBy);
 		const AFGTrain* BlockerTrain = Blocker ? Blocker->Train.Get() : nullptr;
 		const bool bDrivesOff = BlockerTrain && GetGapToVehicles(Train, State, *Blocker) >= 0.f && GetRouteOrder(State, *Blocker) >= 0;
 		if (BlockerTrain && (BlockerTrain->IsDocked() || Blocker->Speed < PassMovingSpeed || bDrivesOff))
+		{
+			State.StandGo = FMath::Max(State.StandGo, Now);
+			continue;
+		}
+		if (!mSettings.bGhostDeadlocks || State.GhostUntil >= 0.0 || mUnjamUntil >= 0.0 || State.BlockedReason.IsEmpty()
+			|| State.StoppedSeconds < mSettings.PassAfterSeconds || Now - State.StandGo < mSettings.PassAfterSeconds)
 		{
 			continue;
 		}

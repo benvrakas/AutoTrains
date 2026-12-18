@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.5.10 (beta)
+
+- A train that waited behind another while that one stood or was docked no longer passes through it as soon as it
+  moves off. The safeguard counts only the time a train is held up by a train on the move; before, the whole wait
+  counted, so a queued train often passed through the train ahead the moment it pulled out of its station (about one
+  pass-through in five on the IB server).
 ## 3.5.9 (beta)
 
 - The log measures departures: every minute, how long trains stood after undocking before they pulled out (median,
